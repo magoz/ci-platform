@@ -707,6 +707,29 @@ func sortedKeys(m map[int]string) []int {
 	return keys
 }
 
+// Record only the rejected run, not other runs waiting for this same set.
+func (s *Service) recordDecision(set string, policy Trust, runs []int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !policy.equal(s.config.Trust) || !slices.Equal(runs, waitingRuns(s.ledger, set)) {
+		return
+	}
+	var denial *trustDenial
+	if err != nil && !errors.As(err, &denial) {
+		return
+	}
+	for _, job := range s.ledger.Waiting(set) {
+		if denial == nil {
+			job.Denied = ""
+		} else if denial.run == 0 || job.Run == denial.run {
+			job.Denied = "workflow"
+			if denial.run == 0 {
+				job.Denied = "repository"
+			}
+		}
+	}
+}
+
 // mint: a runner of the set for the slot (its JIT config), recorded, then answered.
 func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 	s.mu.Lock()
@@ -727,6 +750,7 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 		check, done := context.WithTimeout(ctx, callTimeout)
 		err := s.Authorize(check, policy, m.Set.Repo, runs)
 		done()
+		s.recordDecision(m.Set.Name, policy, runs, err)
 		if err != nil {
 			s.Log.Warn("runner denied", "repo", m.Set.Repo, "runs", runs, "err", err)
 			return

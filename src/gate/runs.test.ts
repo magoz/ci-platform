@@ -179,6 +179,41 @@ describe('waitForRun', () => {
 
       expect(outcome._tag).toBe('Success')
       expect(lines.filter(line => line.includes('not readable yet'))).toHaveLength(1)
+      expect(lines.some(line => line.includes('now readable'))).toBe(true)
+    })
+  )
+
+  it.live('stops and cancels a rejected gate before the queue timeout', () =>
+    Effect.gen(function* () {
+      const fake = yield* fakeGitHub({
+        ...emptyWorld,
+        runs: new Map([[7, runFixture(repo, 7, 'verify.yml', { status: 'queued' })]])
+      })
+
+      const journal = yield* memoryJournal()
+
+      const env = Layer.succeed(GateEnv)({
+        mirror: () => '/nowhere',
+        remote: () => '/nowhere',
+        identity: { name: 'merge-queue', email: 'merge-queue@localhost' },
+        timings: fastTimings,
+        denial: () => 'runner denied: untrusted workflow'
+      })
+
+      const outcome = yield* waitForRun(repo, 7, {
+        stage: 'gate',
+        since: Date.now(),
+        queueCap: Option.some(fastTimings.queueCap),
+        runCap: fastTimings.runCap,
+        labels,
+        cancelOnTimeout: true,
+        onAdmitted: () => Effect.void
+      }).pipe(Effect.provide(Layer.mergeAll(fake.layer, journal.layer, env)), Effect.result)
+
+      expect(outcome._tag).toBe('Failure')
+      expect(yield* journal.lines).toContain(
+        'run 7 runner denied: untrusted workflow: force-cancelled'
+      )
     })
   )
 

@@ -25,6 +25,7 @@ func (k JobKey) String() string { return fmt.Sprintf("%s %d %s", k.Repo, k.Run, 
 // the order within a class.
 type Job struct {
 	JobKey
+	Denied    string    `json:"-"`
 	Set       string    `json:"set"`
 	Class     Class     `json:"class"`
 	FirstSeen time.Time `json:"firstSeen"`
@@ -182,6 +183,7 @@ func (l *Ledger) Assigned(set SetRef, run int64, name string, now time.Time) boo
 			r.Job = nil
 		}
 		job.Running, job.Runner, job.StartedAt, job.Requeued = false, "", nil, nil
+		job.Denied = ""
 		return true
 	}
 	l.dropPlaceholders(set.Name, 1)

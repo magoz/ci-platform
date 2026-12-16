@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { Option } from 'effect'
 import { isPort, servicesFor } from './commands.ts'
+import { runnerLocked } from './runner.ts'
+
+it('matches only the runner flock in the exact state directory, including spaces', () => {
+  const output = JSON.stringify({
+    locks: [
+      { type: 'POSIX', path: '/other/serve.lock' },
+      { type: 'FLOCK', path: '/my state/serve.lock' }
+    ]
+  })
+
+  expect(runnerLocked(output, '/my state')).toBe(true)
+  expect(runnerLocked(output, '/other')).toBe(false)
+  expect(runnerLocked('', '/my state')).toBe(false)
+})
 
 describe('ci serve', () => {
   const fresh = {

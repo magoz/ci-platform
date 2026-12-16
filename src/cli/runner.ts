@@ -85,10 +85,25 @@ const logs = (id: RunId) =>
     Effect.flatMap(text => Console.log(Option.getOrElse(text, () => 'No completed log')))
   )
 
-// Probe the actual kernel lock, not the pid file that outlives the process.
-const runnerAvailable = commandOutput(command('.', 'lslocks', ['-nru', '-o', 'TYPE,PATH'])).pipe(
+const decodeLocks = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      locks: Schema.Array(
+        Schema.Struct({ type: Schema.String, path: Schema.NullOr(Schema.String) })
+      )
+    })
+  )
+)
+
+export const runnerLocked = (output: string, directory: string) =>
+  Option.exists(decodeLocks(output), ({ locks }) =>
+    locks.some(lock => lock.type === 'FLOCK' && lock.path === join(directory, 'serve.lock'))
+  )
+
+// Raw lslocks escapes spaces. JSON preserves the kernel lock's actual path.
+const runnerAvailable = commandOutput(command('.', 'lslocks', ['-Jnu', '-o', 'TYPE,PATH'])).pipe(
   Effect.flatMap(output =>
-    output.exitCode === 0 && output.stdout.split('\n').includes(`FLOCK ${join(root, 'serve.lock')}`)
+    output.exitCode === 0 && runnerLocked(output.stdout, root)
       ? Effect.void
       : Effect.fail(
           fail('Private runner offline. Start ci serve --runner or submit with --detach.')

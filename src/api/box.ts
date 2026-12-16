@@ -54,6 +54,7 @@ export type WorkflowStage = typeof WorkflowStage.Type
 
 /** A run of one of the minter's repositories, admitted or waiting. */
 export const CiRun = Schema.Struct({
+  denial: Schema.optionalKey(Schema.String),
   /** `owner/name`. */
   repo: Schema.String,
   id: Schema.Number,

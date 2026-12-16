@@ -42,8 +42,10 @@ export const formatBox = (box: BoxSummary) => {
 
   const lines = [
     `box: ${[count('slots', slots.used, slots.cap), ...classes].join(', ')}`,
-    ...box.running.map(run => `  running ${run.repo} ${run.event} ${run.title} (${run.url})`),
-    ...box.waiting.map(run => `  waiting ${run.repo} ${run.event} ${run.title}`)
+    ...box.running.map(
+      run => `  ${run.denial ?? 'running'} ${run.repo} ${run.event} ${run.title} (${run.url})`
+    ),
+    ...box.waiting.map(run => `  ${run.denial ?? 'waiting'} ${run.repo} ${run.event} ${run.title}`)
   ]
 
   if (box.failed && box.latestFailure !== undefined) {

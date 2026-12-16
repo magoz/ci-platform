@@ -135,6 +135,9 @@ func (s *Service) queueLocked(now time.Time) QueueV2 {
 			continue
 		}
 		entry.Wait = d.Wait
+		if d.Job.Denied != "" {
+			entry.Wait = "denied:" + d.Job.Denied
+		}
 		q.Classes[d.Class].Assigned = append(q.Classes[d.Class].Assigned, entry)
 		q.Order = append(q.Order, entry)
 	}

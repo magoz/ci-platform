@@ -48,7 +48,7 @@ import { contentsPath, parseContents, workflowStages } from './workflow.ts'
 import { minterOwnSlots, parseEnv } from './env.ts'
 import { parseMinterQueue } from './queue.ts'
 import type { MinterHeartbeat, MinterQueueFile } from './queue.ts'
-import { listenerFresh, listenerRuns, parseListenerQueue } from './listener.ts'
+import { listenerDenial, listenerFresh, listenerRuns, parseListenerQueue } from './listener.ts'
 import type { ListenerQueueFile } from './listener.ts'
 
 // The box's CI for `GET /api/status` (moved from Panel's `src/lib/data/panel/ci.ts`). Box-local
@@ -1059,10 +1059,16 @@ export const makeBoxStatus = Effect.gen(function* () {
       const stranded = strandedRuns(admitted, config)
       const slots = yield* runners(config, fresh, ask)
 
+      const withDecision = (run: CiRun) => {
+        const denial = listenerDenial(listenerQueue, now, run.repo, run.id)
+
+        return denial === undefined ? run : { ...run, denial }
+      }
+
       const summary: Types.Mutable<BoxSummary> = {
         at: now,
-        running,
-        waiting,
+        running: running.map(withDecision),
+        waiting: waiting.map(withDecision),
         failed: latest.failed,
         // The minter's caps count its own runs (the listener's are budgeted by class there).
         box: ciBox(

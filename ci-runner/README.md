@@ -29,7 +29,9 @@ The listener must own all enabled slots. Before registration it checks the App's
 collaborators (only that ID by default), private same-repo runs, initiator, rerun actor and head
 author. The job-start hook checks the actual run against the IDs sent with its JIT config.
 An anonymous assignment waits for GitHub to name it. A denied run can block its whole set.
-Inspect `ci runner logs`. Only install on exclusively controlled repositories: email is
+`ci status` shows explicit workflow or repository denials. The merge queue stops and
+cancels its own rejected gate; transient API errors remain retryable. Inspect `ci runner logs`
+for details. Only install on exclusively controlled repositories: email is
 metadata, not a signature, and trusted workflows control what code they check out. Local
 Box snapshots check author email at submission; the operator must trust the snapshot.
 

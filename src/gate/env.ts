@@ -91,6 +91,7 @@ export type GateEnvironment = {
    * read when a gate waits for its run; none (production) is no tag.
    */
   readonly listenerSetTag?: Effect.Effect<string> | undefined
+  readonly denial?: (repo: RepoName, id: number, now: number) => string | undefined
 }
 
 /** Where the gate keeps its repositories, how it reaches GitHub's, and its waits. */

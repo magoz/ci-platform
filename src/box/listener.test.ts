@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { Option } from 'effect'
 import {
   listenerFresh,
+  listenerDenial,
   listenerLeftOut,
   listenerRuns,
   parseListenerQueue,
@@ -17,6 +18,32 @@ const file = parseListenerQueue(
 )
 
 describe('the listener queue', () => {
+  it('only reports current assigned denials for the exact repo and run', () => {
+    const job = {
+      repo: 'acme/app',
+      run: 7,
+      job: 'unit',
+      class: 'gate',
+      set: 'app-gate',
+      firstSeen: '',
+      wait: 'denied:workflow'
+    }
+
+    const denied = parseListenerQueue(
+      Option.some(
+        JSON.stringify({
+          version: 2,
+          at: 100,
+          classes: { gate: { assigned: [job], starting: [], running: [] } }
+        })
+      )
+    )
+
+    expect(listenerDenial(denied, 101000, job.repo, 7)).toContain('untrusted workflow')
+    expect(listenerDenial(denied, 101000, job.repo, 8)).toBeUndefined()
+    expect(listenerDenial(denied, 101000, 'acme/other', 7)).toBeUndefined()
+    expect(listenerDenial(denied, 161000, job.repo, 7)).toBeUndefined()
+  })
   it('reads version 2 only', () => {
     expect(Option.isSome(file)).toBe(true)
     expect(parseListenerQueue(Option.some('{"version":1,"at":1,"classes":{}}'))).toEqual(

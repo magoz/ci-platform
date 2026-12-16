@@ -9,6 +9,7 @@ import { GitHubLive } from '../github/api.ts'
 import { GitHubTokenLive } from '../github/token.ts'
 import { GitHubTransportLive } from '../github/transport.ts'
 import { boxFilesLayer } from '../box/files.ts'
+import { listenerDenial, parseListenerQueue } from '../box/listener.ts'
 import { parseEnv } from '../box/env.ts'
 import { BoxStatusLive } from '../box/summary.ts'
 import { boxHintsLayer, hintsFile } from '../box/hints.ts'
@@ -56,6 +57,17 @@ export const serveLayer = (
     remote: repo => remotes.get(repo) ?? sshRemote(repo),
     identity: config.identity,
     timings: defaultTimings,
+    denial: (repo, id, now) =>
+      listenerDenial(
+        parseListenerQueue(
+          Option.liftThrowable(() =>
+            readFileSync(`${config.box.listenerRuntimeDir}/queue.json`, 'utf8')
+          )()
+        ),
+        now,
+        repo,
+        id
+      ),
     // The box listener's set tag, from its config.env (production: none), read when a gate waits.
     listenerSetTag: Effect.sync(() =>
       Option.getOrElse(

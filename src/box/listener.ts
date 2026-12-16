@@ -87,6 +87,31 @@ export const listenerStale = 60_000
 export const listenerFresh = (file: Option.Option<ListenerQueueFile>, now: number) =>
   Option.exists(file, found => now - found.at * 1000 <= listenerStale)
 
+/** Only explicit policy decisions on a currently assigned job can stop a gate. */
+export const listenerDenial = (
+  file: Option.Option<ListenerQueueFile>,
+  now: number,
+  repo: string,
+  id: number
+) => {
+  if (Option.isNone(file) || !listenerFresh(file, now) || file.value.at * 1000 > now)
+    return undefined
+
+  for (const group of Object.values(file.value.classes)) {
+    for (const job of group.assigned) {
+      if (job.repo !== repo || job.run !== id || job.placeholder) continue
+
+      if (job.wait === 'denied:workflow')
+        return 'runner denied: untrusted workflow run (check actor, repository and commit author)'
+
+      if (job.wait === 'denied:repository')
+        return 'runner denied: repository access policy (check collaborators and fork settings)'
+    }
+  }
+
+  return undefined
+}
+
 /**
  * Why the listener left the repository out (its `skipped`: its sets cannot be made), while its
  * queue is fresh (`listenerFresh`: it runs, and says so now); none else. A repository it left out

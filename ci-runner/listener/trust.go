@@ -15,6 +15,15 @@ type Trust struct {
 	Reader  string // exact owner/repo:numeric-id, never a trusted actor
 }
 
+// Only explicit policy decisions can stop a gate. API and token failures remain retryable.
+// Run zero means the repository itself failed the access policy.
+type trustDenial struct {
+	run    int64
+	reason string
+}
+
+func (d *trustDenial) Error() string { return d.reason }
+
 func (t Trust) validate() error {
 	id, err := strconv.ParseUint(t.Actor, 10, 64)
 	if err != nil || id == 0 || len(t.Authors) == 0 {
@@ -101,7 +110,7 @@ func (r liveREST) exclusive(ctx context.Context, t Trust, repo string) error {
 			continue
 		}
 		if len(users) != 2 || repo != exception || id != reader || !user.readOnly() {
-			return errors.New("repository has an unapproved collaborator or writer")
+			return &trustDenial{reason: "repository has an unapproved collaborator or writer"}
 		}
 		var metadata struct {
 			AllowForking *bool  `json:"allow_forking"`
@@ -112,11 +121,11 @@ func (r liveREST) exclusive(ctx context.Context, t Trust, repo string) error {
 			return err
 		}
 		if metadata.Name != repo || !metadata.Private || metadata.AllowForking == nil || *metadata.AllowForking {
-			return errors.New("read-only exception requires a private repository with forks disabled")
+			return &trustDenial{reason: "read-only exception requires a private repository with forks disabled"}
 		}
 	}
 	if !found {
-		return errors.New("missing trusted collaborator")
+		return &trustDenial{reason: "missing trusted collaborator"}
 	}
 	return nil
 }
@@ -140,7 +149,7 @@ func (r liveREST) authorize(ctx context.Context, t Trust, repo string, ids []int
 			!strings.EqualFold(run.Repo.Name, repo) || strconv.FormatUint(run.Actor.ID, 10) != t.Actor || run.Trigger != run.Actor ||
 			(run.Event != "workflow_dispatch" && run.Event != "pull_request" && run.Event != "push") ||
 			!slices.Contains(t.Authors, run.Commit.Author.Email) {
-			return fmt.Errorf("untrusted workflow run %d", id)
+			return &trustDenial{run: id, reason: fmt.Sprintf("untrusted workflow run %d", id)}
 		}
 	}
 	return nil

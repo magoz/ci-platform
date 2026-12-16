@@ -337,7 +337,7 @@ export const waitForRun = (repo: RepoName, id: number, limits: WaitLimits) =>
   Effect.gen(function* () {
     const github = yield* GitHub
     const journal = yield* Journal
-    const { timings } = yield* GateEnv
+    const { timings, denial } = yield* GateEnv
     let admitted = Option.none<number>()
     let pool = Option.none<'listener' | 'minter'>()
     let seen = false
@@ -382,6 +382,7 @@ export const waitForRun = (repo: RepoName, id: number, limits: WaitLimits) =>
 
       const [run, jobs] = read.value
 
+      if (!seen && saidNotYet) yield* journal.log(`run ${id}: GitHub run and jobs now readable`)
       seen = true
 
       if (run.status === 'completed') return { run, jobs } satisfies FinishedRun
@@ -405,7 +406,12 @@ export const waitForRun = (repo: RepoName, id: number, limits: WaitLimits) =>
         }
       }
 
-      const overdue = overdueMessage(now, admitted, limits, run, jobs, timings.stuckCap)
+      const rejected = limits.stage === 'gate' ? denial?.(repo, id, now) : undefined
+
+      const overdue =
+        rejected === undefined
+          ? overdueMessage(now, admitted, limits, run, jobs, timings.stuckCap)
+          : Option.some(rejected)
 
       if (Option.isSome(overdue)) {
         if (limits.cancelOnTimeout) {
