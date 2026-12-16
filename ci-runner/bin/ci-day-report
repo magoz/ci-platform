@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# The CI trial's report (ci-runner.md § Two full runs at a time): Box's load from
+# ci-load-sample's log, and every box run of CI_REPOS over the last HOURS (default 24) from GitHub
+# (each owner's installation, read only): its queue and wall, the other full runs it overlapped, its failed jobs
+# and whether a failure was a timeout. Ends with the verdict the trial's revert criteria give.
+#
+#   ci-day-report [HOURS]          the report
+#   ci-day-report --json [HOURS]   the same as JSON (host, runs, verdict)
+#
+# Queue: the run's start (its creation, for a first attempt) to its first job's start on Box (a
+# GitHub concurrency group's wait and the machine's admission alike). Kind: `pr` (a pull request's
+# run), `gate` (a dispatch on `gate/…`, the merge gate's), `dispatch` (any other dispatch). Wall:
+# the run's start to its last job's end. A run is full or light by its jobs' runners' labels (`box`,
+# `box-light`).
+set -euo pipefail
+
+CI_RUNNER_DIR=${CI_RUNNER_DIR:-/opt/ci-runner}
+# shellcheck source=bin/ci-runner-auth
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/ci-runner-auth"
+LOG=${CI_LOAD_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/ci-runner/load.jsonl}
+# The revert criteria (ci-runner.md): CPU or memory pressure (PSI `some`, avg300) above this, %.
+PSI_LIMIT=${CI_TRIAL_PSI_LIMIT:-25}
+# What a timeout looks like in a failed job's log: a test's or a hook's (Vitest, Playwright), a
+# step's or the job's own limit.
+TIMEOUTS='TestTimeoutError|Test timed out|Hook timed out|Timeout of [0-9]+ms exceeded'
+TIMEOUTS+='|exceeded the maximum execution time|has exceeded the maximum|timed out after'
+
+json=false
+if [[ ${1:-} == --json ]]; then
+  json=true
+  shift
+fi
+hours=${1:-24}
+[[ $hours =~ ^[0-9]+$ ]] || { echo "usage: ci-day-report [--json] [HOURS]" >&2; exit 2; }
+# shellcheck source=../config.env
+source "$CI_RUNNER_DIR/config.env"
+now=$(date +%s)
+since=$((now - hours * 3600))
+iso=$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Host: the samples in the window.
+if [[ -s $LOG ]]; then
+  jq -c --argjson since "$since" 'select(.t >= $since)' "$LOG" >"$work/samples"
+else
+  : >"$work/samples"
+fi
+jq -s '
+  # A counter of ci'"'"'s slice over the samples: the sum of each increase, and after a fall (the
+  # slice made anew, its counters from 0) the new value.
+  def increases(f): [map(f // 0) as $v | range(1; $v | length)
+    | if $v[.] >= $v[. - 1] then $v[.] - $v[. - 1] else $v[.] end] | add // 0;
+  def pct(p): sort | if length == 0 then null else .[((length - 1) * p | floor)] end;
+  def col(f): map(f) | map(select(. != null));
+  if length == 0 then {samples: 0} else
+  {samples: length,
+   load1: {p50: (col(.load1) | pct(0.5)), p95: (col(.load1) | pct(0.95)), max: (col(.load1) | max)},
+   cpu_some300: {p95: (col(.cpu_some300) | pct(0.95)), max: (col(.cpu_some300) | max)},
+   cpu_some10_max: (col(.cpu_some10) | max),
+   mem_some300: {p95: (col(.mem_some300) | pct(0.95)), max: (col(.mem_some300) | max)},
+   mem_full300_max: (col(.mem_full300) | max),
+   mem_avail_min_mb: (col(.mem_avail_mb) | min),
+   swap_used_max_mb: (col(.swap_used_mb) | max),
+   zram_orig_max_mb: (col(.zram_orig_mb) | max),
+   ci_mem_max_mb: (col(.ci_mem_mb) | max),
+   ci_high_events: increases(.ci_high),
+   ci_oom_kills: increases(.ci_oom),
+   jobs_max: (col(.jobs) | max)}
+  end' "$work/samples" >"$work/host"
+
+# Runs: every completed run of the box's workflows started in the window, with its jobs; those with
+# a job on Box kept. Eight runs' jobs fetched at a time.
+: >"$work/runs"
+# one_run REPO RUN: the run's record, when a job of it ran on Box.
+one_run() {
+  local repo=$1 run=$2 id attempt
+  id=$(jq -r .id <<<"$run")
+  attempt=$(jq -r .attempt <<<"$run")
+  gh_ "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" --jq '.jobs' |
+    jq -c --arg repo "$repo" --argjson run "$run" '
+      [.[] | select((.runner_name // "") | startswith("box-"))] as $box
+      | select($box | length > 0)
+      | $run + {repo: $repo,
+          kind: (if $run.event == "pull_request" then "pr"
+                 elif ($run.branch // "" | startswith("gate/")) then "gate" else "dispatch" end),
+          class: (if any($box[]; .labels | index("box-light")) then "light" else "full" end),
+          first: ($box | map(.started_at | fromdate) | min),
+          last: ($box | map(.completed_at // empty | fromdate) | max),
+          failed: [.[] | select(.conclusion | IN("failure", "timed_out", "cancelled"))
+            | {id, name, conclusion}]}' >"$work/run-$id"
+}
+for repo in $CI_REPOS; do
+  gh_ "repos/$repo/actions/runs?created=>=$iso&status=completed&per_page=100" --paginate \
+    --jq '.workflow_runs[] | select(.event != "push") |
+      select(.path | test("^\\.github/workflows/(verify|fast|ci-isolation)\\.yml")) |
+      {id, attempt: .run_attempt, workflow: .name, event, branch: .head_branch,
+       started: .run_started_at, conclusion}' >"$work/list"
+  while IFS= read -r run; do
+    while (($(jobs -rp | wc -l) >= 8)); do wait -n || true; done
+    one_run "$repo" "$run" &
+  done <"$work/list"
+  wait
+done
+cat "$work"/run-* 2>/dev/null >"$work/runs" || true
+
+# A failed or cancelled job's log (a job past its timeout-minutes ends cancelled, and so does one
+# a newer push superseded), searched for a timeout (a test's, a hook's, a step's or the job's own).
+: >"$work/failures"
+jq -r '.repo as $repo | .id as $run | .failed[] | "\($repo) \($run) \(.id) \(.conclusion)"' \
+  "$work/runs" | while read -r repo run job conclusion; do
+  hits=0
+  if [[ $conclusion == timed_out ]]; then
+    hits=1
+  else
+    hits=$(gh_ "repos/$repo/actions/jobs/$job/logs" --allow-escape-sequences 2>/dev/null |
+      grep -ciE "$TIMEOUTS" || true)
+  fi
+  jq -nc --arg repo "$repo" --argjson run "$run" --argjson job "$job" --argjson hits "${hits:-0}" \
+    '{repo: $repo, run: $run, job: $job, timeout: ($hits > 0)}' >>"$work/failures"
+done
+
+jq -n --slurpfile runs "$work/runs" --slurpfile failures "$work/failures" \
+  --slurpfile host "$work/host" --slurpfile samples "$work/samples" \
+  --argjson limit "$PSI_LIMIT" --argjson hours "$hours" '
+  def pct(p): sort | if length == 0 then null else .[((length - 1) * p | floor)] end;
+  ($runs | map(. + {queue: (.first - (.started | fromdate)),
+                     wall: ((.last // .first) - (.started | fromdate))})) as $all
+  | [$all[] | select(.class == "full")] as $full
+  | [$all[] | . as $r
+      | . + {overlap: ([$full[] | select(.id != $r.id and .first < ($r.last // $r.first)
+                         and (.last // .first) > $r.first)] | length),
+             timeouts: [$failures[] | select(.run == $r.id and .timeout) | .job]}] as $rated
+  # Each pressure maximum, with the jobs running and the full runs overlapping at its sample.
+  | (def at(f): ($samples | max_by(f // 0)) as $m
+       | if $m == null then null else
+           {value: ($m | f), t: $m.t, jobs: $m.jobs,
+            full_runs: ([$full[] | select(.first <= $m.t and (.last // .first) >= $m.t)] | length)}
+         end;
+     {cpu_some300: at(.cpu_some300), mem_some300: at(.mem_some300),
+      mem_full300: at(.mem_full300)}) as $peaks
+  | ($host[0] + {peaks: $peaks}) as $h
+  | ([$rated[] | select(.class == "full" and .overlap > 0 and (.timeouts | length) > 0)
+      | "run \(.id) of \(.repo) timed out while overlapping another full run"]
+     + (if ($h.cpu_some300.max // 0) > $limit
+        then ["CPU pressure (some, avg300) reached \($h.cpu_some300.max)%"] else [] end)
+     + (if ($h.mem_some300.max // 0) > $limit
+        then ["memory pressure (some, avg300) reached \($h.mem_some300.max)%"] else [] end)
+     + (if ($h.ci_oom_kills // 0) > 0
+        then ["\($h.ci_oom_kills) OOM kills in the ci slice"] else [] end))
+    as $reasons
+  | {hours: $hours, host: $h,
+     summary: ([$rated | group_by([.repo, .class, .kind])[] | {repo: .[0].repo, class: .[0].class,
+       kind: .[0].kind, runs: length,
+       queue_p50: (map(.queue) | pct(0.5)), queue_p90: (map(.queue) | pct(0.9)),
+       wall_p50: (map(.wall) | pct(0.5)), wall_p90: (map(.wall) | pct(0.9)),
+       overlapped: (map(select(.overlap > 0)) | length),
+       failed: (map(select(.conclusion == "failure")) | length),
+       timeouts: (map(select((.timeouts | length) > 0)) | length)}]),
+     runs: $rated,
+     verdict: (if ($reasons | length) > 0 then {revert: true, reasons: $reasons}
+               else {revert: false, reasons: []} end)}' >"$work/report"
+
+if [[ $json == true ]]; then
+  cat "$work/report"
+  exit 0
+fi
+jq -r '
+  def s: if . == null then "-" else (. | tostring) end;
+  def m: if . == null then "-" else "\(. / 60 * 10 | floor / 10) min" end;
+  def ctx: if . == null then "" else
+    "(at \(.t | strftime("%H:%M")) UTC: \(.jobs) jobs, \(.full_runs) full runs)" end;
+  "Box CI, the last \(.hours) h",
+  "",
+  "Host (\(.host.samples) samples, every 30 s):",
+  (if .host.samples == 0 then "  no samples (is ci-load-sample.timer running?)" else
+   "  load1 p50 \(.host.load1.p50|s), p95 \(.host.load1.p95|s), max \(.host.load1.max|s)"
+     + " (32 threads)",
+   "  CPU PSI some avg300 p95 \(.host.cpu_some300.p95|s)%, max \(.host.cpu_some300.max|s)%"
+     + " \(.host.peaks.cpu_some300 | ctx) (avg10 max \(.host.cpu_some10_max|s)%)",
+   "  memory PSI some avg300 p95 \(.host.mem_some300.p95|s)%, max \(.host.mem_some300.max|s)%"
+     + " \(.host.peaks.mem_some300 | ctx); full avg300 max \(.host.mem_full300_max|s)%"
+     + " \(.host.peaks.mem_full300 | ctx)",
+   "  memory available min \(.host.mem_avail_min_mb|s) MB; swap used max"
+     + " \(.host.swap_used_max_mb|s) MB (zram holds max \(.host.zram_orig_max_mb|s) MB)",
+   "  ci slice max \(.host.ci_mem_max_mb|s) MB, MemoryHigh throttle events"
+     + " \(.host.ci_high_events|s), OOM kills \(.host.ci_oom_kills|s);"
+     + " jobs at once max \(.host.jobs_max|s)" end),
+  "",
+  "Runs (queue: start to first box job; wall: start to last job end):",
+  (.summary[] | "  \(.repo) \(.class) \(.kind): \(.runs) runs,"
+     + " queue p50 \(.queue_p50|m) p90 \(.queue_p90|m), wall p50 \(.wall_p50|m) p90 \(.wall_p90|m),"
+     + " \(.overlapped) overlapped a full run, \(.failed) failed, \(.timeouts) with a timeout"),
+  "",
+  (if any(.runs[]; .conclusion == "failure" or (.timeouts | length) > 0) then
+     "Failed runs, and runs with a timeout:" else empty end),
+  (.runs[] | select(.conclusion == "failure" or (.timeouts | length) > 0)
+   | "  \(.repo) \(.id) (\(.class), overlap \(.overlap)): \([.failed[].name] | join(", "))"
+     + (if (.timeouts | length) > 0 then " [timeout]" else "" end)),
+  "",
+  (if .verdict.revert then "Verdict: REVERT to one full run (or fewer workers):",
+     (.verdict.reasons[] | "  - \(.)")
+   else "Verdict: keep (no criterion met)" end)' "$work/report"

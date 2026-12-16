@@ -1,0 +1,22 @@
+{
+  "number": 832,
+  "node_id": "PR_example",
+  "state": "open",
+  "merged": false,
+  "draft": false,
+  "title": "Feature",
+  "body": null,
+  "base": {
+    "ref": "main",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "head": {
+    "ref": "feature",
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "repo": {
+      "full_name": "acme/web"
+    }
+  },
+  "mergeable_state": "clean",
+  "merge_commit_sha": null
+}

@@ -1,0 +1,8 @@
+# ci's user unit (setup-root.sh installs it): start the slots config.env wants (ci-runner.md).
+[Unit]
+Description=Start the wanted CI runner slots
+Documentation=https://github.com/magoz/ci-platform/blob/main/ci-runner/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ci-runner/bin/ci-runner-reconcile

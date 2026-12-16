@@ -1,0 +1,136 @@
+#!/usr/bin/python3 -I
+"""One local submission. Only the owner listens; a slot connects before hiding the spool.
+
+The slot gets a length-prefixed script and tar stream. Only the supervisor writes frames back:
+one byte of exit status after a zero length, otherwise that many bytes of combined output.
+Disconnect tears down the namespace, including the slot's private Docker daemon.
+"""
+import ctypes
+import json
+import os
+import pwd
+from pathlib import Path
+import re
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+
+JIT = Path("/var/lib/ci-runner/jit")
+LIMIT = 4 * 1024 * 1024
+
+
+def exact(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        part = sock.recv(size - len(data))
+        if not part:
+            raise EOFError("slot disconnected")
+        data.extend(part)
+    return data
+
+
+def submit(root, run, runner):
+    # Unwind the pending socket on normal cancellation, including while awaiting capacity.
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+    # Scope cleanup cannot run after SIGKILL. Arm Linux parent death before publishing,
+    # then close the fork-to-prctl race by checking the original runner is still our parent.
+    pr_set_pdeathsig = 1
+    if ctypes.CDLL(None).prctl(pr_set_pdeathsig, signal.SIGKILL, 0, 0, 0) != 0:
+        raise OSError("cannot bind adapter lifetime")
+    if os.getppid() != int(runner):
+        raise OSError("runner gone")
+    if not re.fullmatch(r"run-\d{13}-[0-9a-f]{32}", run):
+        raise ValueError("invalid id")
+    job = json.loads((root / "pending" / (run + ".json")).read_bytes())
+    key = job["box"]
+    script = job["script"].encode()
+    if job["id"] != run or not re.fullmatch("[0-9a-f]{32}", key) or not 0 < len(script) <= 16384:
+        raise ValueError("invalid job")
+    pending = JIT / ("private-" + key)
+    with socket.socket(socket.AF_UNIX) as server:
+        try:
+            with tempfile.TemporaryDirectory(dir=JIT) as staging:
+                address = Path(staging) / "ready"
+                server.bind(str(address))
+                address.chmod(0o660)
+                server.listen(1)
+                server.settimeout(2)
+                # A previous submitter killed before pickup may have left a dead socket.
+                os.replace(address, pending)
+            deadline = time.monotonic() + 1800
+            while True:
+                try:
+                    peer, _ = server.accept()
+                    break
+                except TimeoutError:
+                    if time.monotonic() >= deadline or (
+                        not pending.exists() and not any(JIT.glob("active-*-*-" + key))
+                    ):
+                        raise
+        finally:
+            pending.unlink(missing_ok=True)
+        with peer, (root / (run + ".tar")).open("rb") as archive:
+            _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != pwd.getpwnam("ci").pw_uid:
+                raise PermissionError("unexpected slot user")
+            peer.settimeout(1800)
+            peer.sendall(struct.pack("!IQ", len(script), os.fstat(archive.fileno()).st_size) + script)
+            peer.sendfile(archive)
+            tail = bytearray()
+            while True:
+                size, = struct.unpack("!I", exact(peer, 4))
+                if size == 0:
+                    sys.stdout.buffer.write(tail)
+                    return exact(peer, 1)[0]
+                if size > 65536:
+                    raise ValueError("invalid output frame")
+                tail.extend(exact(peer, size))
+                del tail[:-LIMIT]
+
+
+def slot(number, nonce, key):
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.connect(str(JIT / f"active-{number}-{nonce}-{key}"))
+        size, length = struct.unpack("!IQ", exact(peer, 12))
+        if not 0 < size <= 16384:
+            raise ValueError("invalid command length")
+        script = exact(peer, size).decode()
+        inner = Path(__file__).with_name("ci-slot-inner")
+        child = subprocess.Popen([inner, number, key, str(length)], stdin=peer, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, env={**os.environ, "PRIVATE_SCRIPT": script})
+        poll = select.poll()
+        poll.register(peer, select.POLLRDHUP)
+        poll.register(child.stdout, select.POLLIN)
+        while True:
+            events = poll.poll(1000)
+            if not events and child.poll() is not None:
+                # A detached grandchild can keep the output pipe open past the job's exit.
+                code = child.returncode
+                peer.sendall(struct.pack("!IB", 0, code if code >= 0 else 128 - code))
+                return 0
+            for fd, _ in events:
+                if fd == peer.fileno():
+                    # This supervisor is the rootless slot payload. Exiting ends its PID namespace.
+                    return 1
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    code = child.wait()
+                    peer.sendall(struct.pack("!IB", 0, code if code >= 0 else 128 - code))
+                    return 0
+                peer.sendall(struct.pack("!I", len(chunk)) + chunk)
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1] == "slot":
+            sys.exit(slot(*sys.argv[2:]))
+        sys.exit(submit(Path.cwd(), sys.argv[1], sys.argv[2]))
+    except (OSError, EOFError, ValueError, KeyError) as error:
+        print(f"private slot unavailable ({type(error).__name__})", file=sys.stderr)
+        sys.exit(125)

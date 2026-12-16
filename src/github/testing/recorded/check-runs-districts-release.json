@@ -1,0 +1,22 @@
+{
+  "check_runs": [
+    {
+      "id": 1,
+      "name": "districts-release",
+      "status": "completed",
+      "conclusion": "success",
+      "app": {
+        "id": 15368
+      }
+    },
+    {
+      "id": 2,
+      "name": "districts-release",
+      "status": "completed",
+      "conclusion": "success",
+      "app": {
+        "id": 15368
+      }
+    }
+  ]
+}

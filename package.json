@@ -1,0 +1,52 @@
+{
+  "name": "@magoz/ci",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "src/protocol",
+    "src/runner",
+    "src/queue",
+    "src/github",
+    "src/cli"
+  ],
+  "description": "Run isolated jobs on local Git snapshots and queue reviewed GitHub pull requests.",
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.2"
+  },
+  "scripts": {
+    "ci": "bun src/main.ts",
+    "merge-queue": "bun src/main.ts",
+    "tsc": "effect-tsgo tsrs -p tsconfig.json --noEmit",
+    "lint": "effect-tsgo --tsrs-lint oxlint --max-warnings 0 .",
+    "lint:fix": "effect-tsgo --tsrs-lint oxlint --fix .",
+    "format:check": "oxfmt --check .",
+    "format:fix": "oxfmt --write .",
+    "docs:check": "bun scripts/docs-check/main.ts",
+    "test": "bun --bun vitest run --project unit",
+    "test:lint": "vitest run --project lint",
+    "test:bun": "bun scripts/bun-smoke/main.ts",
+    "test:runner": "ci-runner/test",
+    "build": "bun build src/main.ts --compile --define process.env.MERGE_QUEUE_BUILD_COMMIT=\\\"$(git rev-parse --short HEAD)\\\" --outfile dist/ci",
+    "verify": "bun run format:check && bun run tsc && bun run lint && bun run docs:check && bun run test && bun run test:lint && bun run test:bun && bun run test:runner",
+    "string-width": "bun scripts/string-width/main.ts",
+    "pack:cli": "bun build src/main.ts --target=bun --packages external --define process.env.MERGE_QUEUE_BUILD_COMMIT=\\\"$(git rev-parse --short HEAD)\\\" --outfile dist/npm/ci.js && bun scripts/package-cli.js"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.2.1",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.73.2",
+    "@effect/vitest": "4.2.1",
+    "@oxlint/plugins": "1.94.0",
+    "@types/bun": "1.4.5",
+    "@types/node": "^24.19.2",
+    "oxfmt": "0.79.0",
+    "oxlint": "1.94.0",
+    "typescript": "^7.0.2",
+    "vitest": "5.1.1"
+  },
+  "license": "MIT",
+  "repository": "git+https://github.com/magoz/ci-platform.git"
+}

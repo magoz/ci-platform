@@ -1,0 +1,435 @@
+#!/usr/bin/env bash
+# Inside a slot's namespaces (ci-slot starts it under RootlessKit): root of a user namespace that
+# maps root to ci and 65536 uids to ci's subordinate range, so on Box everything here is ci.
+#   1. a one-use runner config from the owner's minter (ci holds no GitHub credential); the answer
+#      names the job's repository, one of CI_REPOS (ci-runner.md § Several repositories)
+#   2. this repository's directory in the slot (runner, HOME, tool cache, Docker data, /tmp): wipe
+#      what its last job left (images stay as a cache)
+#   2b. this repository's shared caches (/home/ci/cache/<repository>)
+#   3. with CI_SAME_PATH=1, this slot's directory at one path every slot shares ($HOME/run), the
+#      other slots hidden; every other repository hidden: its directory in this slot, its caches,
+#      its mirror
+#   4. hide Box's shared directories: a private /run, /tmp and /dev/shm
+#   5. public DNS (Box's resolver is MagicDNS, on the tailnet)
+#   6. the slot's own Docker daemon (rootless; its containers live in this network namespace, so a
+#      job's `services:` ports publish here, never on Box)
+#   6b. the owner's prewarmed Node (CI_PREWARM_NODE) copied into the tool cache
+#   7. one job (`run.sh --jitconfig`: ephemeral, registered for this job alone) as the slot's
+#      unprivileged job user, then clean up
+set -euo pipefail
+
+slot=$1
+CI_RUNNER_DIR=${CI_RUNNER_DIR:-/opt/ci-runner}
+SPOOL=${CI_RUNNER_SPOOL:-/var/lib/ci-runner}
+# shellcheck source=../config.env
+source "$CI_RUNNER_DIR/config.env"
+read -r -a repos <<<"${CI_REPOS:-${CI_REPO:-}}"
+
+log() { printf 'slot %s: %s\n' "$slot" "$*"; }
+
+# The repository's name in paths and settings (operator/web → operator__web), as the minter has it.
+repo_key() {
+  local key=${1//\//__}
+  printf '%s\n' "${key//[^A-Za-z0-9_]/_}"
+}
+
+# The slot's own directory: RootlessKit's state (ci-slot's --state-dir) and one directory per
+# repository it has run a job for.
+root=$HOME/slots/$slot
+# The job runs as uid/gid 1001 of this namespace (named `ci` by Box's /etc/passwd; on Box, a uid of
+# ci's subordinate range), not as its root: like GitHub's `runner` user, a job cannot override file
+# permissions (web's tests chmod a file read-only and expect a write to fail) and Chromium needs no
+# root exceptions. It keeps group 0 (Box's group ci) to read /opt/ci-runner.
+JOB_UID=1001
+umask 022
+
+((${#repos[@]} > 0)) || { log 'CI_REPOS is empty'; exit 75; }
+# Other repositories are hidden from a job by mounts that only hold with one path for every slot
+# (without it the other slots' directories, every repository's among them, are in plain sight).
+if ((${#repos[@]} > 1)) && [[ ${CI_SAME_PATH:-0} != 1 ]]; then
+  log 'more than one of CI_REPOS needs CI_SAME_PATH=1'
+  exit 75
+fi
+
+# Before there were several repositories (2026-12) a slot's directory held one repository's runner,
+# HOME, tool cache, Docker data and /tmp itself: removed once (Docker pulls its images again, the
+# runner is unpacked again from ~/dist).
+legacy=()
+for path in runner home toolcache docker tmp dockerd.log; do
+  [[ -e $root/$path ]] && legacy+=("$root/$path")
+done
+if ((${#legacy[@]} > 0)); then
+  rm -rf "${legacy[@]}"
+  log 'removed the single-repository layout'
+fi
+
+# Only the local supervisor re-enters with the cache key and an exact archive length.
+private=0
+if [[ $# == 3 && $2 =~ ^[0-9a-f]{32}$ && $3 =~ ^[0-9]+$ ]]; then
+  private=1
+  repo=private/$2
+  key=local-$2
+  script=${PRIVATE_SCRIPT:?}
+  unset PRIVATE_SCRIPT
+  exec 8<&0 </dev/null
+else
+# 1. Ask the minter (the operator's ci-runner-mint.service) for a one-use config: write a nonce, wait for
+# the answer that carries it, the config and the repository. The minter answers only when a job of
+# an admitted run waits (ci-runner.md § One full run at a time), so this can wait long. A new
+# config.env meanwhile (an apply, a drain) withdraws the request and starts the slot over with it.
+nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+request=$SPOOL/requests/slot-$slot
+answer=$SPOOL/jit/slot-$slot
+config_time=$(stat -c %Y "$CI_RUNNER_DIR/config.env")
+printf '%s\n' "$nonce" >"$request.tmp"
+mv -f "$request.tmp" "$request"
+jitconfig=
+repo=
+read_answer() {
+  local got config named=
+  [[ -r $answer ]] || return 1
+  { IFS= read -r got && IFS= read -r config && { IFS= read -r named || true; } &&
+    { IFS= read -r allowed_runs || true; }; } <"$answer" ||
+    return 1
+  [[ $got == "$nonce" ]] || return 1
+  jitconfig=$config
+  repo=${named:-${repos[0]}}
+}
+until read_answer; do
+  if [[ $(stat -c %Y "$CI_RUNNER_DIR/config.env") != "$config_time" ]]; then
+    rm -f "$request"
+    # The minter may have answered just before the request went.
+    read_answer && break
+    log 'config.env changed while waiting: starting over'
+    exit 0
+  fi
+  sleep 1
+done
+if [[ $jitconfig == private:1 && $repo =~ ^private/([0-9a-f]{32})$ ]]; then
+  exec "$CI_RUNNER_DIR/bin/ci-private" slot "$slot" "$nonce" "${BASH_REMATCH[1]}"
+fi
+# The answer is the operator's (a directory only operator writes); still, only a repository the config names.
+known=0
+for candidate in "${repos[@]}"; do [[ $candidate == "$repo" ]] && known=1; done
+[[ $known == 1 && $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
+  { log "the minter named a repository not in CI_REPOS: $repo"; exit 1; }
+key=$(repo_key "$repo")
+log "runner config for $repo"
+# Picked up: the minter deletes the answer at once, and the spool (every slot's requests and
+# answers, readable to group ci, the job user's group 0) is hidden from this slot's job behind an
+# empty read-only tmpfs, so no job can take another slot's one-use config and run its job first.
+# Not against the slot's Docker (namespace root: ci-runner.md § Trust).
+printf '%s\n' "$nonce" >"$SPOOL/requests/.ack-$slot.tmp"
+mv -f "$SPOOL/requests/.ack-$slot.tmp" "$SPOOL/requests/ack-$slot"
+fi
+mount -t tmpfs -o ro,mode=0755,size=4k,nosuid,nodev,noexec tmpfs "$SPOOL"
+
+# 2. A fresh workspace and /tmp for every job. Done here, as namespace root, because jobs leave
+# files owned by container uids (ci's subordinate range) that ci itself cannot remove outside.
+dir=$root/$key
+runner=$dir/runner
+if ((private)); then
+  # Consume the exact snapshot before starting any children that could inherit the socket.
+  mkdir -p "$dir"
+  rm -f "$dir/source.tar"
+  head -c "$3" <&8 >"$dir/source.tar"
+  exec 8<&-
+  [[ $(stat -c %s "$dir/source.tar") == "$3" ]] || exit 1
+  chmod 0444 "$dir/source.tar"
+fi
+rm -rf "$dir/tmp" "$runner/_work"
+mkdir -p "$dir/tmp" "$dir/home" "$dir/toolcache" "$dir/docker" "$HOME/dist"
+chmod 1777 "$dir/tmp"
+
+# 2b. What every slot shares for this repository (ci-runner.md § Shared caches): the job user
+# writes these, the slot's namespace root only creates, prunes and preloads from them. Each
+# repository has its own directory under $HOME/cache; the job sees its own at $HOME/shared (step
+# 3), the same path in every repository. Wiped whole when config.env's CI_SHARED_EPOCH changes
+# (drain first: a running job may be reading them), by the first slot that starts after the change.
+cache=$HOME/cache
+mine=$cache/$key
+shared=$HOME/shared
+(
+  flock 9
+  mkdir -p "$cache"
+  # Before there were several repositories, the first one's caches were $HOME/shared itself. They
+  # move into its directory, epoch included, so they stay warm (the paths its jobs see do not
+  # change); whatever is left there (an interrupted move, or an older slot that wrote meanwhile) is
+  # moved by the next slot, an entry its directory already has left in place and logged. Needs
+  # every slot drained: an older slot's running job reads $HOME/shared. (Here, before this slot's
+  # binds, $HOME/shared is Box's directory, never a mount.)
+  if [[ -d $shared ]] && ! mountpoint -q "$shared" && [[ -n $(ls -A "$shared") ]]; then
+    first=$cache/$(repo_key "${repos[0]}")
+    mkdir -p "$first"
+    for entry in "$shared"/* "$shared"/.[!.]*; do
+      [[ -e $entry || -L $entry ]] || continue
+      name=${entry##*/}
+      if [[ $name == .epoch ]]; then
+        if [[ -e $cache/.epoch ]]; then rm -f "$entry"; else mv "$entry" "$cache/.epoch"; fi
+      elif [[ -e $first/$name || -L $first/$name ]]; then
+        log "left $entry: $first/$name exists"
+      else
+        mv "$entry" "$first/"
+        log "moved $entry into $first"
+      fi
+    done
+  fi
+  if [[ -f $cache/.epoch && $(cat "$cache/.epoch") != "$CI_SHARED_EPOCH" ]]; then
+    find "$cache" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    log "shared caches cleared (epoch $CI_SHARED_EPOCH)"
+  fi
+  printf '%s\n' "$CI_SHARED_EPOCH" >"$cache/.epoch"
+) 9>"$HOME/.shared.lock"
+# Created here, owned by the job user. Unused node_modules snapshots (a job touches the one it
+# uses) and prebuilt e2e Workers go after CI_SHARED_KEEP_DAYS.
+for path in "$mine" "$mine/pnpm-store" "$mine/ms-playwright" "$mine/cache" "$mine/images" \
+  "$mine/cache/node-modules" "$shared"; do
+  install -d -o "$JOB_UID" -g "$JOB_UID" -m 0755 "$path"
+done
+find "$mine/cache/node-modules" "$mine/cache/e2e-build" -mindepth 1 -maxdepth 1 \
+  -mtime "+$CI_SHARED_KEEP_DAYS" -exec rm -rf {} + 2>/dev/null || true
+
+# 3. One path for every slot (ci-runner.md § One path for every slot). This slot's directory is
+# bind-mounted at $HOME/run in this slot's own mount namespace (the mounts are per namespace: Box
+# and the other slots never see them), so every slot's job of a repository has the same workspace,
+# HOME and tool cache paths ($HOME/run/<repository>/…), and caches keyed on a checkout's absolute
+# path (web's Vitest transforms, its node_modules snapshot's bin shims) hold across slots.
+# $HOME/slots is then covered by an empty read-only tmpfs: the job user sees its own slot, at
+# $HOME/run, and no other. Everything below uses the new path: the wipe at the end, Docker's data,
+# RootlessKit's API socket (`ROOTLESSKIT_STATE_DIR`, ci-slot's --state-dir, in the slot's
+# directory). A file cannot be hard-linked across the two mounts (EXDEV): a copy between this slot
+# and the shared caches is a reflink (XFS, across mounts of one file system) or a plain copy.
+# Every cover here (other slots, other repositories) holds for the job user only. Not a boundary
+# against the slot's Docker, whose containers run as this namespace's root (Box's ci): a privileged
+# container can lift them, as it could reach the other slots before (accepted, ci-runner.md §
+# Trust).
+if [[ ${CI_SAME_PATH:-0} == 1 ]]; then
+  fixed=$HOME/run
+  mkdir -p "$fixed"
+  mount --bind "$root" "$fixed"
+  mount -t tmpfs -o ro,mode=0755,size=64k,nosuid,nodev,noexec tmpfs "$HOME/slots"
+  root=$fixed
+  dir=$root/$key
+  runner=$dir/runner
+  export ROOTLESSKIT_STATE_DIR=$root/rootlesskit
+fi
+# Other repositories' directories in this slot.
+for other in "$root"/*/; do
+  other=${other%/}
+  [[ -d $other ]] || continue
+  [[ ${other##*/} == rootlesskit || ${other##*/} == "$key" ]] && continue
+  mount -t tmpfs -o ro,mode=0755,size=4k,nosuid,nodev,noexec tmpfs "$other"
+done
+# This repository's shared caches at $HOME/shared; every repository's directory hidden.
+mount --bind "$mine" "$shared"
+mount -t tmpfs -o ro,mode=0755,size=4k,nosuid,nodev,noexec tmpfs "$cache"
+# This repository's mirror alone under $CI_RUNNER_DIR/mirror, at its own path: bound aside, the
+# mirrors covered, then bound back into the cover, read-only.
+mirrors=$CI_RUNNER_DIR/mirror
+if [[ -d $mirrors ]]; then
+  own=$mirrors/$repo.git
+  aside=$dir/.mirror
+  bound=0
+  if [[ -d $own ]]; then
+    mkdir -p "$aside"
+    mount --bind "$own" "$aside"
+    bound=1
+  fi
+  mount -t tmpfs -o mode=0755,size=64k,nosuid,nodev,noexec tmpfs "$mirrors"
+  if [[ $bound == 1 ]]; then
+    mkdir -p "$own"
+    mount --bind "$aside" "$own"
+    mount -o remount,bind,ro "$own" || log "could not make the mirror's bind read-only"
+    umount "$aside"
+  else
+    log "no mirror of $repo yet: the job fetches everything"
+  fi
+  rmdir "$aside" 2>/dev/null || true
+  mount -o remount,ro,nosuid,nodev,noexec "$mirrors"
+fi
+
+# 4. Private /run (hides Box's /run: ci's user bus and systemd, other services' sockets), /tmp
+# (Box's is shared by every user, and web's e2e lock lives there) and /dev/shm.
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+mount --bind "$dir/tmp" /tmp
+mount -t tmpfs -o "mode=1777,nosuid,nodev,size=$CI_SHM_SIZE" tmpfs /dev/shm
+
+# 5. RootlessKit bind-mounts its own resolv.conf naming pasta's forwarder (10.0.2.3; ci-pasta sends
+# it to a public resolver too); name the public resolvers directly, no search domain. Docker's
+# containers inherit this file.
+: >/etc/resolv.conf
+for ns in $CI_DNS; do printf 'nameserver %s\n' "$ns" >>/etc/resolv.conf; done
+
+# 6. Docker, its data per repository (one repository's images never reach another's job). No user
+# bus here, so no cgroup driver: containers share the slot's cgroup, inside ci's slice and its
+# caps. The socket's group is the job user's.
+export XDG_RUNTIME_DIR=/run/ci
+install -d -m 0755 "$XDG_RUNTIME_DIR"
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock
+dockerd \
+  --data-root "$dir/docker" \
+  --exec-root "$XDG_RUNTIME_DIR/docker-exec" \
+  --pidfile "$XDG_RUNTIME_DIR/docker.pid" \
+  --host "$DOCKER_HOST" \
+  --exec-opt native.cgroupdriver=cgroupfs \
+  --group "$JOB_UID" \
+  --log-level warn \
+  >"$dir/dockerd.log" 2>&1 &
+dockerd_pid=$!
+for _ in $(seq 120); do
+  docker info >/dev/null 2>&1 && break
+  kill -0 "$dockerd_pid" 2>/dev/null || { log "dockerd exited; see $dir/dockerd.log"; exit 1; }
+  sleep 0.5
+done
+docker info >/dev/null 2>&1 || { log 'dockerd did not answer in 60 s'; exit 1; }
+# The last job's containers died with its namespace; drop them, their networks and anonymous
+# volumes. Images stay (pgvector, the e2e sandbox image).
+docker container prune --force >/dev/null
+docker network prune --force >/dev/null
+docker volume prune --force >/dev/null
+# Images the job will want: the repository's service images (CI_PREPULL_<repository>) and the image
+# tars its jobs saved to its shared store (web's e2e sandbox image), each only when missing here.
+prepull=CI_PREPULL_${key//-/_}
+for image in ${!prepull:-${CI_PREPULL:-}}; do
+  docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" >/dev/null ||
+    log "could not pull $image"
+done
+find "$shared/images" -maxdepth 1 -name '*.tar' -mtime "+$CI_SHARED_KEEP_DAYS" -delete 2>/dev/null || true
+for tar in "$shared/images"/*.tar; do
+  [[ -f $tar && -f ${tar%.tar}.tag ]] || continue
+  read -r tag <"${tar%.tar}.tag" || continue
+  [[ $tag =~ ^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_.-]+$ ]] || continue
+  docker image inspect "$tag" >/dev/null 2>&1 || docker load --quiet --input "$tar" >/dev/null ||
+    log "could not load $tar"
+done
+
+# 6b. Node from the owner's prewarmed tools ($CI_RUNNER_DIR/tools: written by the operator's
+# `ci-runner-tools`, read-only here, to this namespace's root and its Docker too) into the tool
+# cache where setup-node looks (`node/<version>/x64` and `x64.complete`), once per version, so
+# every slot runs the same Node and setup-node downloads nothing; pnpm is used from the tools
+# directly (`CI_RUNNER_TOOLS` on the job's PATH, by web's setup). It never downloads nor waits:
+# without a prewarmed version the job downloads as before. The `node` directory stays the job
+# user's, so setup-node can still add other versions beside the prewarmed one.
+tools=$CI_RUNNER_DIR/tools
+seed_node() {
+  local version dest stale
+  [[ -n ${CI_PREWARM_NODE:-} && -r $tools/node/latest-$CI_PREWARM_NODE ]] || return 0
+  read -r version <"$tools/node/latest-$CI_PREWARM_NODE"
+  [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && -f $tools/node/${version#v}/x64.complete ]] || return 0
+  install -d -o "$JOB_UID" -g "$JOB_UID" -m 0755 "$dir/toolcache/node"
+  dest=$dir/toolcache/node/${version#v}/x64
+  if [[ ! -f $dest.complete ]]; then
+    rm -rf "$dest" "$dest.partial"
+    mkdir -p "${dest%/*}"
+    cp -R --preserve=mode,timestamps "$tools/node/${version#v}/x64" "$dest.partial"
+    mv -T "$dest.partial" "$dest"
+    touch "$dest.complete"
+  fi
+  # Prewarmed copies (this namespace root's) of versions the tools no longer keep; versions a job
+  # downloaded itself (the job user's) stay.
+  for stale in "$dir/toolcache/node"/*/; do
+    stale=${stale%/}
+    if [[ $(stat -c %u "$stale") == 0 && ! -d $tools/node/${stale##*/} ]]; then rm -rf "$stale"; fi
+  done
+}
+
+stop_docker() {
+  docker ps --quiet | xargs --no-run-if-empty docker rm --force >/dev/null 2>&1 || true
+  kill "$dockerd_pid" 2>/dev/null || true
+  for _ in $(seq 40); do kill -0 "$dockerd_pid" 2>/dev/null || return 0; sleep 0.5; done
+}
+trap stop_docker EXIT
+
+# 7a. The runner, once per repository directory (it updates itself in place when GitHub requires a
+# newer one).
+if ((private)); then
+  install -d -o "$JOB_UID" -g "$JOB_UID" -m 0755 "$runner" "$runner/_work"
+else
+if [[ ! -x $runner/run.sh ]]; then
+  tarball=$HOME/dist/actions-runner-linux-x64-$CI_RUNNER_VERSION.tar.gz
+  (
+    flock 9
+    if [[ ! -f $tarball ]]; then
+      log "downloading actions/runner $CI_RUNNER_VERSION"
+      curl -fsSL --retry 3 -o "$tarball.part" \
+        "https://github.com/actions/runner/releases/download/v$CI_RUNNER_VERSION/actions-runner-linux-x64-$CI_RUNNER_VERSION.tar.gz"
+      printf '%s  %s\n' "$CI_RUNNER_SHA256" "$tarball.part" | sha256sum --check --quiet
+      mv "$tarball.part" "$tarball"
+    fi
+  ) 9>"$HOME/dist/.lock"
+  rm -rf "$runner"
+  mkdir -p "$runner"
+  tar -xzf "$tarball" -C "$runner" --no-same-owner
+fi
+find "$runner/_diag" -type f -mtime +7 -delete 2>/dev/null || true
+# What the job user writes: the runner (it updates itself; a few thousand files, checked every
+# start), its HOME and tool cache (large: recursively only when the top is not its own yet, the
+# first start).
+find "$runner" ! -uid "$JOB_UID" -exec chown -h "$JOB_UID:$JOB_UID" {} +
+fi
+for path in "$dir/home" "$dir/toolcache"; do
+  [[ $(stat -c %u "$path") == "$JOB_UID" ]] || chown -R "$JOB_UID:$JOB_UID" "$path"
+done
+# ci's home is 0700; let the job user (only it) into it: the runner wants to read every directory
+# above its own.
+setfacl -m "u:$JOB_UID:rx" "$HOME"
+# After the tool cache's ownership above: the copied Node stays the namespace root's. In a
+# background subshell, so `set -e` holds inside it (a condition would switch it off); a failure
+# only costs the job a download.
+seed_node &
+wait "$!" || log 'copying the prewarmed Node failed; jobs download it'
+
+# 7. One job, as the job user, without a way back to root (no new privileges, no capabilities).
+job_path=/usr/local/bin:/usr/bin:/bin
+if ((private)); then
+  read -r version <"$tools/node/latest-$CI_PREWARM_NODE"
+  job_path="$tools/node/${version#v}/x64/bin:$tools/pnpm/$CI_PREWARM_PNPM/bin:$job_path"
+  # Never unpack the submitted tree as namespace root. No socket reaches the script.
+  # shellcheck disable=SC2016
+  job=(bash -ec '
+    cd _work
+    tar xf "$1"
+    git init -q -b main
+    git add -f .
+    git -c user.email=slot@localhost -c user.name=ci commit -qm snapshot --allow-empty
+    export CI=true
+    exec bash -eo pipefail -c "$2"
+  ' ci "$dir/source.tar" "$script")
+else
+  log "runner up for $repo, waiting for its job"
+  job=(env CI_ALLOWED_RUNS="${allowed_runs:?missing authorized runs}"
+    ACTIONS_RUNNER_HOOK_JOB_STARTED="$CI_RUNNER_DIR/bin/ci-trust.sh" ./run.sh --jitconfig "$jitconfig")
+fi
+set +e
+(
+  cd "$runner"
+  ulimit -n 65536 2>/dev/null || true
+  setpriv --reuid="$JOB_UID" --regid="$JOB_UID" --groups="0,$JOB_UID" --no-new-privs \
+    --inh-caps=-all --bounding-set=-all \
+    env -i \
+    PATH="$job_path" \
+    HOME="$dir/home" \
+    LANG=C.UTF-8 \
+    USER=ci \
+    DOCKER_HOST="$DOCKER_HOST" \
+    RUNNER_TOOL_CACHE="$dir/toolcache" \
+    AGENT_TOOLSDIRECTORY="$dir/toolcache" \
+    CI_RUNNER_SLOT="$slot" \
+    CI_RUNNER_REPO="$repo" \
+    CI_RUNNER_MIRROR="$mirrors/$repo.git" \
+    CI_RUNNER_CACHE="$shared/cache" \
+    CI_RUNNER_IMAGES="$shared/images" \
+    pnpm_config_store_dir="$shared/pnpm-store" \
+    PLAYWRIGHT_BROWSERS_PATH="$shared/ms-playwright" \
+    CI_RUNNER_TOOLS="$tools" \
+    "${job[@]}"
+)
+status=$?
+set -e
+log "runner exited ($status)"
+
+stop_docker
+trap - EXIT
+if ((private)); then rm -f "$dir/source.tar"; fi
+rm -rf "$runner/_work" "$dir/tmp"/* "$dir/tmp"/.[!.]* 2>/dev/null || true
+exit "$status"

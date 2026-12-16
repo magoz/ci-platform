@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Shared by the minter, day report and install.sh. Match the listener's tokenDir and ReadToken.
+APP_TOKEN_DIR=${CI_APP_TOKEN_DIR:-/run/ci-runner-app}
+GH=${CI_RUNNER_GH:-gh}
+
+app_token() {
+  local dir=$APP_TOKEN_DIR expires token
+  [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]] || return 1
+  [[ $1 == "${CI_PERSONAL_LOGIN:-}" ]] || dir+=/owners/$1
+  [[ -r $dir/token && -r $dir/expires ]] || return 1
+  expires=$(<"$dir/expires")
+  [[ $expires =~ ^[0-9]+$ ]] && ((expires > $(date +%s) + 300)) || return 1
+  token=$(<"$dir/token")
+  [[ $token =~ ^ghs_[A-Za-z0-9_.-]+$ ]] && printf '%s\n' "$token"
+}
+
+# Bind the credential to the actual API path. Only personal repositories retain login fallback.
+gh_() {
+  local path=$1 owner token
+  shift
+  [[ $path =~ ^repos/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]+)/actions/ ]] || return 1
+  [[ ${BASH_REMATCH[2]} != . && ${BASH_REMATCH[2]} != .. ]] || return 1
+  owner=${BASH_REMATCH[1],,}
+  set -- api "$@" "$path"
+  if token=$(app_token "$owner"); then
+    GH_TOKEN=$token timeout 30 "$GH" "$@"
+  elif [[ $owner == "${CI_PERSONAL_LOGIN:-}" ]]; then
+    timeout 30 "$GH" "$@"
+  else
+    printf 'no usable App installation token for %s\n' "$owner" >&2
+    return 1
+  fi
+}

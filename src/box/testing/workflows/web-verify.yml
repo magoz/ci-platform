@@ -1,0 +1,28 @@
+on: workflow_dispatch
+jobs:
+  gate-verified: {}
+  static:
+    runs-on: &runner self-hosted
+  quarantine-plan:
+    runs-on: *runner
+  unit:
+    name: unit (${{ matrix.part }})
+  db: {}
+  workers: {}
+  browser: {}
+  test:
+    steps:
+      - run: &quarantine-verdict |
+          echo 'Checking verdict for the selected test suite'
+          test "$RESULT" = success || exit 1
+          echo 'All checks passed'
+  browser-matrix:
+    name: e2e (${{ matrix.part }})
+  e2e:
+    steps:
+      - run: *quarantine-verdict
+  quarantined-tests: {}
+  test-history: {}
+  test-history-issues: {}
+  deploy-production:
+    needs: [static, test, e2e, gate-verified]

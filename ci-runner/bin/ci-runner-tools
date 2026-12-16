@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Prewarmed Node and pnpm for ci's slots (ci-runner.md § Prewarmed Node and pnpm). Run by operator
+# only: `install.sh apply`, and the minter once a day. Writes $CI_RUNNER_DIR/tools (the operator's, group
+# ci, setgid: ci, the slots' namespace root and their Docker can read it and never change it, as
+# the rest of /opt/ci-runner). Slots copy Node from here into their tool cache and put pnpm on a
+# job's PATH; they never download or wait for it.
+#
+#   tools/node/latest-<CI_PREWARM_NODE>   the version a slot copies (written last, atomically)
+#   tools/node/<version>/x64{,.complete}  setup-node's layout; the current and one previous kept
+#   tools/pnpm/<CI_PREWARM_PNPM>/bin/pnpm web's setup puts this directory on PATH
+#
+# Node is checked against nodejs.org's SHASUMS256.txt before it is unpacked. Every download has a
+# connect timeout, a minimum speed and an overall limit; the lock (in the operator's runtime directory, out
+# of ci's reach) is waited for 15 minutes at most. What lands in tools is 2755 (group ci reads).
+# A version goes only when it is neither current nor the newest previous one, and unused for a
+# week: a job runs pnpm in place, so a pin replaced moments ago stays.
+set -euo pipefail
+
+CI_RUNNER_DIR=${CI_RUNNER_DIR:-/opt/ci-runner}
+# shellcheck source=../config.env
+source "$CI_RUNNER_DIR/config.env"
+TOOLS=${CI_RUNNER_TOOLS_DIR:-$CI_RUNNER_DIR/tools}
+
+log() { printf 'tools: %s\n' "$*"; }
+fetch() {
+  curl -fsSL --retry 2 --connect-timeout 10 --speed-limit 50000 --speed-time 30 -m 600 "$@"
+}
+
+[[ -n ${CI_PREWARM_NODE:-} ]] || { log 'CI_PREWARM_NODE is empty: nothing to prewarm'; exit 0; }
+umask 022
+mkdir -p "$TOOLS/node" "$TOOLS/pnpm"
+exec 9>"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ci-runner-tools.lock"
+flock -w 900 9 || { log 'another prewarm holds the lock'; exit 1; }
+rm -f "$TOOLS/.lock"
+# What an interrupted earlier run left.
+rm -rf "$TOOLS/node"/.download.* "$TOOLS/pnpm"/.install.*
+
+# The version: a major takes its newest release (nodejs.org's index), an exact version itself.
+if [[ $CI_PREWARM_NODE =~ ^[0-9]+$ ]]; then
+  version=$(fetch https://nodejs.org/dist/index.json |
+    jq -r --arg major "v$CI_PREWARM_NODE." '[.[] | select(.version | startswith($major))][0].version')
+else
+  version=v$CI_PREWARM_NODE
+fi
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { log "no Node release for $CI_PREWARM_NODE"; exit 1; }
+
+target=$TOOLS/node/${version#v}/x64
+if [[ ! -f $target.complete ]]; then
+  log "Node $version"
+  tmp=$(mktemp -d "$TOOLS/node/.download.XXXXXX")
+  fetch -o "$tmp/node.tar.xz" "https://nodejs.org/dist/$version/node-$version-linux-x64.tar.xz"
+  fetch -o "$tmp/SHASUMS256.txt" "https://nodejs.org/dist/$version/SHASUMS256.txt"
+  sum=$(awk -v want="node-$version-linux-x64.tar.xz" -v file="$tmp/node.tar.xz" \
+    '$2 == want { print $1 "  " file }' "$tmp/SHASUMS256.txt")
+  [[ -n $sum ]]
+  sha256sum --check --quiet <<<"$sum"
+  mkdir "$tmp/x64"
+  tar -xJf "$tmp/node.tar.xz" -C "$tmp/x64" --strip-components=1 --no-same-owner
+  chmod 2755 "$tmp/x64"
+  rm -rf "$target" "$target.complete"
+  mkdir -p "${target%/*}"
+  mv -T "$tmp/x64" "$target"
+  touch "$target.complete"
+  rm -rf "$tmp"
+fi
+# Slots read the pointer: only now, with the version complete.
+printf '%s\n' "$version" >"$TOOLS/node/.latest.tmp"
+mv -f "$TOOLS/node/.latest.tmp" "$TOOLS/node/latest-$CI_PREWARM_NODE"
+
+if [[ -n ${CI_PREWARM_PNPM:-} && ! -x $TOOLS/pnpm/$CI_PREWARM_PNPM/bin/pnpm ]]; then
+  [[ $CI_PREWARM_PNPM =~ ^[0-9.]+$ ]] || { log "CI_PREWARM_PNPM must be a release"; exit 1; }
+  log "pnpm $CI_PREWARM_PNPM"
+  tmp=$(mktemp -d "$TOOLS/pnpm/.install.XXXXXX")
+  PATH="$target/bin:$PATH" npm_config_cache="$tmp/.npm" npm_config_update_notifier=false \
+    npm_config_fetch_timeout=60000 npm install --global --prefix "$tmp" --no-audit --no-fund \
+    --loglevel=error "pnpm@$CI_PREWARM_PNPM" >/dev/null
+  rm -rf "$tmp/.npm"
+  PATH="$target/bin:$PATH" "$tmp/bin/pnpm" --version | grep -qx "$CI_PREWARM_PNPM"
+  # mktemp's 0700 would keep jobs out.
+  chmod 2755 "$tmp"
+  rm -rf "$TOOLS/pnpm/$CI_PREWARM_PNPM"
+  mv -T "$tmp" "$TOOLS/pnpm/$CI_PREWARM_PNPM"
+fi
+
+# Keep the current version (touched on every run: the last day it was current) and the newest
+# one before it; remove the others once unused for 7 days (a slot copies Node, a job runs pnpm in
+# place).
+keep_newest_two() {
+  local dir=$1 current=$2 entry
+  local -a others
+  touch "$dir/$current"
+  mapfile -t others < <(find "$dir" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name "$current" \
+    -printf '%f\n' | sort -V)
+  ((${#others[@]} > 1)) || return 0
+  for entry in "${others[@]:0:${#others[@]}-1}"; do
+    if [[ -n $(find "$dir/$entry" -maxdepth 0 -mtime +7) ]]; then
+      rm -rf "${dir:?}/$entry"
+      log "removed $dir/$entry"
+    fi
+  done
+}
+keep_newest_two "$TOOLS/node" "${version#v}"
+[[ -z ${CI_PREWARM_PNPM:-} ]] || keep_newest_two "$TOOLS/pnpm" "$CI_PREWARM_PNPM"
+log "ready: Node $version${CI_PREWARM_PNPM:+, pnpm $CI_PREWARM_PNPM}"

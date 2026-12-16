@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# One sample of Box's load for the CI trial's report (ci-runner.md § Two full runs at a time), as
+# one JSON line appended to $CI_LOAD_LOG (default ~/.local/state/ci-runner/load.jsonl). Run by
+# the operator's ci-load-sample.timer every 30 s; reads only /proc, /sys and process names, no credential.
+#
+#   t                      unix time
+#   load1 load5            the load averages
+#   cpu_some10/300         CPU pressure, PSI `some` (avg10, avg300), %
+#   mem_some10/300         memory pressure, `some`, %; mem_full10/300 `full`
+#   io_some300             I/O pressure, `some`, avg300
+#   mem_avail_mb           MemAvailable
+#   swap_used_mb           swap in use (zram)
+#   zram_orig_mb           what zram holds, uncompressed; zram_compr_mb, compressed
+#   ci_mem_mb              ci's slice (user-<ci uid>.slice) memory.current
+#   ci_high ci_max ci_oom  ci's slice memory.events counters (throttle, limit hit, OOM kills)
+#   jobs                   CI jobs running (Runner.Worker processes)
+set -euo pipefail
+
+log=${CI_LOAD_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/ci-runner/load.jsonl}
+ci_uid=${CI_UID:-$(id -u ci 2>/dev/null || echo 1001)}
+slice=/sys/fs/cgroup/user.slice/user-$ci_uid.slice
+mkdir -p "${log%/*}"
+
+# psi FILE KIND FIELD: one average of a pressure file (`some`/`full`, `avg10`/`avg300`).
+psi() {
+  awk -v kind="$2" -v field="$3" '$1 == kind {
+    for (i = 2; i <= NF; i++) { split($i, kv, "="); if (kv[1] == field) print kv[2] } }' "$1"
+}
+meminfo() { awk -v key="$1:" '$1 == key { print int($2 / 1024) }' /proc/meminfo; }
+event() { awk -v key="$1" '$1 == key { print $2 }' "$slice/memory.events" 2>/dev/null || echo 0; }
+
+read -r load1 load5 _ </proc/loadavg
+zram_orig=0
+zram_compr=0
+if [[ -r /sys/block/zram0/mm_stat ]]; then
+  read -r zram_orig zram_compr _ </sys/block/zram0/mm_stat
+fi
+ci_mem=0
+[[ -r $slice/memory.current ]] && ci_mem=$(<"$slice/memory.current")
+
+line=$(
+  printf '{"t":%s,"load1":%s,"load5":%s,"cpu_some10":%s,"cpu_some300":%s,"mem_some10":%s,' \
+    "$(date +%s)" "$load1" "$load5" "$(psi /proc/pressure/cpu some avg10)" \
+    "$(psi /proc/pressure/cpu some avg300)" "$(psi /proc/pressure/memory some avg10)"
+  printf '"mem_some300":%s,"mem_full10":%s,"mem_full300":%s,"io_some300":%s,' \
+    "$(psi /proc/pressure/memory some avg300)" "$(psi /proc/pressure/memory full avg10)" \
+    "$(psi /proc/pressure/memory full avg300)" "$(psi /proc/pressure/io some avg300)"
+  printf '"mem_avail_mb":%s,"swap_used_mb":%s,"zram_orig_mb":%s,"zram_compr_mb":%s,' \
+    "$(meminfo MemAvailable)" "$(($(meminfo SwapTotal) - $(meminfo SwapFree)))" \
+    "$((zram_orig / 1048576))" "$((zram_compr / 1048576))"
+  printf '"ci_mem_mb":%s,"ci_high":%s,"ci_max":%s,"ci_oom":%s,"jobs":%s}' \
+    "$((ci_mem / 1048576))" "$(event high)" "$(event max)" "$(event oom_kill)" \
+    "$(pgrep -c -x Runner.Worker || true)"
+)
+# Whole or not at all: a line is one write.
+jq -e . >/dev/null <<<"$line" && printf '%s\n' "$line" >>"$log"
+
+# About 1 MB a day: past 40 MB, keep the last 30 days.
+if (($(stat -c %s "$log") > 40 * 1048576)); then
+  jq -c --argjson since "$(($(date +%s) - 30 * 86400))" 'select(.t >= $since)' "$log" >"$log.tmp" &&
+    mv -f "$log.tmp" "$log"
+fi

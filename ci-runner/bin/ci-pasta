@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# pasta for ci's slots (ci-slot passes it to RootlessKit as --pasta-binary; ci-runner.md).
+# RootlessKit points the namespace at pasta's DNS forwarder (10.0.2.3), which by default sends
+# queries to Box's first nameserver: Tailscale's MagicDNS (100.100.100.100), on the tailnet, which
+# would answer tailnet names (and which ci's nftables rules drop). `--dns-host` sends them to the
+# first public resolver in CI_DNS instead, so no query from a slot ever reaches MagicDNS.
+# (ci-slot-inner also writes CI_DNS into the slot's resolv.conf; this covers anything that still
+# asks 10.0.2.3.)
+set -euo pipefail
+CI_RUNNER_DIR=${CI_RUNNER_DIR:-/opt/ci-runner}
+# shellcheck source=../config.env
+source "$CI_RUNNER_DIR/config.env"
+read -r upstream _ <<<"$CI_DNS"
+exec "${CI_PASTA:-/usr/bin/pasta}" --dns-host "$upstream" "$@"

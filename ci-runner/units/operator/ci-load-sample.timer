@@ -1,0 +1,12 @@
+# the operator's user unit (ci-runner/install.sh apply): ci-load-sample.service every 30 s.
+[Unit]
+Description=Sample Box's load for the CI runners' report every 30 s
+Documentation=https://github.com/magoz/ci-platform/blob/main/ci-runner/README.md
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

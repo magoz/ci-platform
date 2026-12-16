@@ -1,0 +1,12 @@
+{
+  "name": "@magoz/ci-github",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./api": "./api.ts",
+    "./types": "./types.ts"
+  },
+  "dependencies": {
+    "effect": "4.2.1"
+  }
+}

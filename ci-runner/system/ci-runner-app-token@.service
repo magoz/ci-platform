@@ -1,0 +1,25 @@
+[Unit]
+Description=ci-runner: GitHub App installation token for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/ci-runner-app-token
+LoadCredential=github-app.pem:/etc/ci-runner/github-apps/%i.pem
+Environment=CI_RUNNER_APP_CONF=/etc/ci-runner/github-apps/%i.conf
+Environment=CI_RUNNER_APP_ACCOUNT=%i
+RuntimeDirectory=ci-runner-app/owners/%i
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Environment=CI_RUNNER_APP_OWNER=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER

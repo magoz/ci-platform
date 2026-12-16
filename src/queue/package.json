@@ -1,0 +1,13 @@
+{
+  "name": "@magoz/ci-queue",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./queues": "./queues.ts",
+    "./gates": "./gates.ts"
+  },
+  "dependencies": {
+    "@magoz/ci-github": "workspace:*",
+    "effect": "4.2.1"
+  }
+}

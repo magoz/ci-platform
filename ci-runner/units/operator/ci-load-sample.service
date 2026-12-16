@@ -1,0 +1,10 @@
+# the operator's user unit (ci-runner/install.sh apply): one sample of Box's load for the CI trial's report
+# (ci-runner.md § Two full runs at a time), every 30 s by ci-load-sample.timer.
+[Unit]
+Description=Sample Box's load for the CI runners' report
+Documentation=https://github.com/magoz/ci-platform/blob/main/ci-runner/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ci-runner/bin/ci-load-sample
+Nice=10

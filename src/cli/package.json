@@ -1,0 +1,15 @@
+{
+  "name": "@magoz/ci-cli",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./commands.ts"
+  },
+  "dependencies": {
+    "@magoz/ci-github": "workspace:*",
+    "@magoz/ci-protocol": "workspace:*",
+    "@magoz/ci-queue": "workspace:*",
+    "@magoz/ci-runner": "workspace:*",
+    "effect": "4.2.1"
+  }
+}

@@ -1,0 +1,72 @@
+#!/usr/bin/nft -f
+# Egress policy for the `ci` user (ci-runner.md), installed to /etc/ci-runner/ci-runner.nft and
+# loaded by ci-runner-nft.service before ci's user manager starts (user@<ci uid>.service requires
+# it, so ci runs nothing without these rules).
+#
+# Matches the socket owner (skuid) in Box's own network namespace. CI jobs run in per-slot
+# namespaces whose only way out is pasta, a user-mode network stack that opens ordinary sockets as
+# ci here: so this covers the jobs, their Docker containers and anything else ci runs. Everything
+# else on Box is untouched (`meta skuid != "ci" accept` first; policy accept; its own table, so
+# Docker's and Tailscale's rules are not touched either).
+#
+# Block loopback, local networks and reserved ranges.
+#
+# Re-runnable: the first two lines make the table exist, then replace it in one transaction.
+table inet ci_runner
+delete table inet ci_runner
+
+table inet ci_runner {
+  set denied_v4 {
+    type ipv4_addr
+    flags interval
+    elements = {
+      0.0.0.0/8,
+      10.0.0.0/8,
+      100.64.0.0/10,
+      127.0.0.0/8,
+      169.254.0.0/16,
+      172.16.0.0/12,
+      192.0.0.0/24,
+      192.0.2.0/24,
+      192.168.0.0/16,
+      198.18.0.0/15,
+      198.51.100.0/24,
+      203.0.113.0/24,
+      224.0.0.0/4,
+      240.0.0.0/4
+    }
+  }
+
+  set denied_v6 {
+    type ipv6_addr
+    flags interval
+    elements = {
+      ::/127,
+      ::ffff:0:0/96,
+      64:ff9b::/96,
+      100::/64,
+      2001:db8::/32,
+      fc00::/7,
+      fe80::/10,
+      ff00::/8
+    }
+  }
+
+  # Only ci's own sockets are filtered: a packet with no owning socket (the RST the kernel sends for
+  # a closed port, a FIN from TIME_WAIT) has no uid, so a `skuid != "ci" accept` first rule let it
+  # fall through to the drops, and every connect to a closed port on the operator's 127.0.0.1/::1 hung
+  # instead of being refused (2026-12-05). Match ci positively and jump; everything else accepts.
+  chain output {
+    type filter hook output priority filter; policy accept;
+    meta skuid "ci" jump ci_egress
+  }
+
+  chain ci_egress {
+    # Logged at most 10 a minute (journalctl -k --grep ci-runner-deny), always dropped by the next
+    # rule: a log rule over its rate does not match, so it must not carry the verdict.
+    ip daddr @denied_v4 limit rate 10/minute log prefix "ci-runner-deny: " level info
+    ip daddr @denied_v4 counter drop
+    ip6 daddr @denied_v6 limit rate 10/minute log prefix "ci-runner-deny: " level info
+    ip6 daddr @denied_v6 counter drop
+  }
+}

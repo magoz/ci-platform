@@ -1,0 +1,13 @@
+{
+  "name": "@magoz/ci-runner",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./docker": "./docker.ts",
+    "./service": "./service.ts"
+  },
+  "dependencies": {
+    "@magoz/ci-protocol": "workspace:*",
+    "effect": "4.2.1"
+  }
+}

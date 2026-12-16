@@ -1,0 +1,147 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type Trust struct {
+	Actor   string
+	Authors []string
+	Reader  string // exact owner/repo:numeric-id, never a trusted actor
+}
+
+func (t Trust) validate() error {
+	id, err := strconv.ParseUint(t.Actor, 10, 64)
+	if err != nil || id == 0 || len(t.Authors) == 0 {
+		return errors.New("set CI_TRUSTED_ACTOR_ID and CI_TRUSTED_AUTHORS")
+	}
+	if t.Reader != "" {
+		repo, reader, _ := strings.Cut(t.Reader, ":")
+		other, err := strconv.ParseUint(reader, 10, 64)
+		if !validRepo(repo) || err != nil || other == 0 || other == id {
+			return errors.New("invalid CI_READ_ONLY_EXCEPTION: expected owner/repo:reader-id")
+		}
+	}
+	return nil
+}
+
+func (t Trust) equal(other Trust) bool {
+	return t.Actor == other.Actor && t.Reader == other.Reader && slices.Equal(t.Authors, other.Authors)
+}
+
+// A JIT runner is bound to a set, not a workflow run. Check the entire waiting
+// set, including reassignments. A statistics-only placeholder has no proof.
+func waitingRuns(l *Ledger, set string) []int64 {
+	var ids []int64
+	for _, job := range l.Waiting(set) {
+		ids = append(ids, job.Run)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+type actor struct {
+	ID uint64 `json:"id"`
+}
+type repository struct {
+	ID      uint64 `json:"id"`
+	Name    string `json:"full_name"`
+	Private bool   `json:"private"`
+}
+type workflowRun struct {
+	ID      int64      `json:"id"`
+	Actor   actor      `json:"actor"`
+	Trigger actor      `json:"triggering_actor"`
+	Repo    repository `json:"repository"`
+	Head    repository `json:"head_repository"`
+	Event   string     `json:"event"`
+	Commit  struct {
+		Author struct {
+			Email string `json:"email"`
+		} `json:"author"`
+	} `json:"head_commit"`
+}
+
+const collaborators = "collaborators?per_page=100"
+
+type collaborator struct {
+	actor
+	Role        string          `json:"role_name"`
+	Permissions map[string]bool `json:"permissions"`
+}
+
+func (u collaborator) readOnly() bool {
+	if u.Role != "read" || !u.Permissions["pull"] {
+		return false
+	}
+	for _, permission := range []string{"push", "admin", "maintain", "triage"} {
+		if granted, ok := u.Permissions[permission]; !ok || granted {
+			return false
+		}
+	}
+	return true
+}
+
+func (r liveREST) exclusive(ctx context.Context, t Trust, repo string) error {
+	var users []collaborator
+	if err := r.call(ctx, "GET", repo, collaborators, &users); err != nil {
+		return err
+	}
+	exception, reader, _ := strings.Cut(t.Reader, ":")
+	found := false
+	for _, user := range users {
+		id := strconv.FormatUint(user.ID, 10)
+		if id == t.Actor {
+			found = true
+			continue
+		}
+		if len(users) != 2 || repo != exception || id != reader || !user.readOnly() {
+			return errors.New("repository has an unapproved collaborator or writer")
+		}
+		var metadata struct {
+			AllowForking *bool  `json:"allow_forking"`
+			Private      bool   `json:"private"`
+			Name         string `json:"full_name"`
+		}
+		if err := r.call(ctx, "GET", repo, "", &metadata); err != nil {
+			return err
+		}
+		if metadata.Name != repo || !metadata.Private || metadata.AllowForking == nil || *metadata.AllowForking {
+			return errors.New("read-only exception requires a private repository with forks disabled")
+		}
+	}
+	if !found {
+		return errors.New("missing trusted collaborator")
+	}
+	return nil
+}
+
+func (r liveREST) authorize(ctx context.Context, t Trust, repo string, ids []int64) error {
+	if err := t.validate(); err != nil {
+		return err
+	}
+	if len(ids) == 0 || ids[0] <= 0 {
+		return errors.New("unknown workflow run")
+	}
+	if err := r.exclusive(ctx, t, repo); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		var run workflowRun
+		if err := r.call(ctx, "GET", repo, fmt.Sprintf("runs/%d", id), &run); err != nil {
+			return err
+		}
+		if run.ID != id || !run.Repo.Private || run.Repo.ID == 0 || run.Head.ID != run.Repo.ID ||
+			!strings.EqualFold(run.Repo.Name, repo) || strconv.FormatUint(run.Actor.ID, 10) != t.Actor || run.Trigger != run.Actor ||
+			(run.Event != "workflow_dispatch" && run.Event != "pull_request" && run.Event != "push") ||
+			!slices.Contains(t.Authors, run.Commit.Author.Email) {
+			return fmt.Errorf("untrusted workflow run %d", id)
+		}
+	}
+	return nil
+}

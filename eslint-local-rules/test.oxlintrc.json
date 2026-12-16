@@ -1,0 +1,75 @@
+{
+  "$schema": "../node_modules/oxlint/configuration_schema.json",
+  "plugins": [],
+  "jsPlugins": ["./index.js"],
+  "categories": {
+    "correctness": "off"
+  },
+  "rules": {
+    "local/no-disable-validation": "error",
+    "local/no-catch-cause": "error",
+    "local/no-schema-from-self": "error",
+    "local/no-schema-decode-sync": "error",
+    "local/no-http-transport-outside-boundary": [
+      "error",
+      {
+        "allowedFiles": [
+          "^src/lib/services/http-client/live-layer\\.server\\.ts$",
+          "^src/app/main\\.ts$",
+          "^src/lib/services/agent-tools/public-http-transport\\.ts$",
+          "^src/lib/services/agent-tools/connectors/binary-http-layer\\.ts$"
+        ]
+      }
+    ],
+    "local/prefer-option-from-nullable": "warn",
+    "local/max-comment-width": "error",
+    "local/doc-comment-attached": "error",
+    "local/max-string-width": [
+      "error",
+      {
+        "allowed": {
+          "src/app/kit/Icon.ts": {
+            "d": 36
+          }
+        },
+        "generated": {
+          "src/server/sessions/session-object/store-migrations.ts": "drizzle-kit migrations"
+        }
+      }
+    ],
+    "local/no-exported-data-tagged-error": "error",
+    "local/no-test-throw-guard": "error",
+    "local/no-effect-run-in-test": "error",
+    "local/effect-native-control-flow": [
+      "error",
+      {
+        "scopes": [
+          "src/lib/",
+          "src/server/sessions/session-object/",
+          "src/server/sessions/snapshot/",
+          "src/server/sessions/agent-access.ts",
+          "cli/"
+        ],
+        "entries": ["^cli/[^/]+/main\\.ts$"]
+      }
+    ],
+    "local/no-effect-promise-import": "error",
+    "local/no-fixed-wait-in-test": [
+      "error",
+      {
+        "caps": {
+          "fixed-wait-capped.test.ts": 1,
+          "fixed-wait-under-cap.test.ts": 2
+        }
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["**/fixtures/*/max-comment-width.ts", "**/fixtures/*/max-comment-width.tsx"],
+      "rules": {
+        "local/doc-comment-attached": "off"
+      }
+    }
+  ]
+}

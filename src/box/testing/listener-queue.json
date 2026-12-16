@@ -1,0 +1,129 @@
+{
+  "version": 2,
+  "at": 1796864660,
+  "repos": ["acme/web"],
+  "slots": {
+    "listener": [7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    "waiting": [],
+    "budgets": { "heavy": 5, "light": 2, "tail": 3 },
+    "used": { "heavy": 5, "light": 0, "tail": 1 }
+  },
+  "classes": {
+    "gate": {
+      "assigned": [],
+      "starting": [
+        {
+          "repo": "acme/web",
+          "run": 48500000001,
+          "job": "e2e (chromium)",
+          "class": "gate",
+          "set": "web-gate",
+          "firstSeen": "2026-12-10T09:00:04Z",
+          "runner": "boxl-11-1796864404",
+          "slot": 11
+        }
+      ],
+      "running": [
+        {
+          "repo": "acme/web",
+          "run": 48500000001,
+          "job": "static",
+          "class": "gate",
+          "set": "web-gate",
+          "firstSeen": "2026-12-10T09:00:04Z",
+          "runner": "boxl-7-1796864404",
+          "slot": 7
+        },
+        {
+          "repo": "acme/web",
+          "run": 48500000001,
+          "job": "unit (all)",
+          "class": "gate",
+          "set": "web-gate",
+          "firstSeen": "2026-12-10T09:00:04Z",
+          "runner": "boxl-8-1796864404",
+          "slot": 8
+        }
+      ]
+    },
+    "normal": {
+      "assigned": [
+        {
+          "repo": "acme/web",
+          "run": 48500000002,
+          "job": "db",
+          "class": "normal",
+          "set": "web-normal",
+          "firstSeen": "2026-12-10T08:59:00Z",
+          "wait": "budget"
+        },
+        {
+          "repo": "acme/web",
+          "run": 0,
+          "job": "(unnamed 1)",
+          "class": "normal",
+          "set": "web-normal",
+          "firstSeen": "2026-12-10T08:59:00Z",
+          "wait": "budget",
+          "placeholder": true
+        }
+      ],
+      "starting": [],
+      "running": [
+        {
+          "repo": "acme/web",
+          "run": 48500000003,
+          "job": "static",
+          "class": "normal",
+          "set": "web-normal",
+          "firstSeen": "2026-12-10T08:50:00Z",
+          "runner": "boxl-9-1796863800",
+          "slot": 9
+        },
+        {
+          "repo": "acme/web",
+          "run": 48500000003,
+          "job": "unit (all)",
+          "class": "normal",
+          "set": "web-normal",
+          "firstSeen": "2026-12-10T08:50:00Z",
+          "runner": "boxl-10-1796863800",
+          "slot": 10
+        }
+      ]
+    },
+    "tail": {
+      "assigned": [],
+      "starting": [],
+      "running": [
+        {
+          "repo": "acme/web",
+          "run": 48500000003,
+          "job": "test",
+          "class": "tail",
+          "set": "web-tail",
+          "firstSeen": "2026-12-10T09:03:00Z",
+          "runner": "boxl-12-1796864580",
+          "slot": 12
+        }
+      ]
+    },
+    "light": {
+      "assigned": [
+        {
+          "repo": "acme/web",
+          "run": 48500000004,
+          "job": "fast-unit",
+          "class": "light",
+          "set": "web-light",
+          "firstSeen": "2026-12-10T09:01:00Z",
+          "wait": "slot"
+        }
+      ],
+      "starting": [],
+      "running": []
+    }
+  },
+  "order": [],
+  "idle": []
+}

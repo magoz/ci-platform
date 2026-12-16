@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "at": 1796764647,
+  "order": [],
+  "admitted": [
+    {
+      "repo": "acme/web",
+      "id": 48161925457,
+      "lane": "full",
+      "class": "release",
+      "started": "2026-12-08T21:09:19Z",
+      "event": "workflow_dispatch",
+      "branch": "gate/pr-813"
+    },
+    {
+      "repo": "acme/web",
+      "id": 48162926113,
+      "lane": "light",
+      "class": "other",
+      "started": "2026-12-08T21:14:34Z",
+      "event": "pull_request",
+      "branch": "fix/issue-851"
+    },
+    {
+      "repo": "acme/web",
+      "id": 48162935403,
+      "lane": "full",
+      "class": "release",
+      "started": "2026-12-08T21:14:36Z",
+      "event": "workflow_dispatch",
+      "branch": "gate/pr-852"
+    }
+  ],
+  "waiting": [
+    {
+      "repo": "acme/catalog",
+      "id": 48163000001,
+      "lane": "full",
+      "class": "other",
+      "started": "2026-12-08T21:15:02Z",
+      "event": "pull_request",
+      "branch": "feat/layers"
+    },
+    {
+      "repo": "acme/web",
+      "id": 48163000002,
+      "lane": "full",
+      "class": "release",
+      "started": "2026-12-08T21:16:40Z",
+      "event": "push",
+      "branch": "main"
+    }
+  ],
+  "skipped": []
+}

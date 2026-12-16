@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# One CI slot (ci-runner.md), run by ci's `ci-slot@<n>.service`: a fresh user, mount, network and
+# PID namespace (RootlessKit) for one GitHub Actions job, then exit; systemd starts the next.
+#
+# The namespace is the isolation: its loopback is its own (Box's 127.0.0.1 services do not exist
+# in it), its only way out is pasta, a user-mode network stack running as ci in Box's namespace,
+# where the ci_runner nftables table drops everything but the internet. `--disable-host-loopback`
+# keeps pasta from mapping the gateway to Box's loopback; the port driver is none, so nothing in
+# the slot is published on Box. ci-pasta gives pasta's DNS forwarder public resolvers, never Box's
+# (MagicDNS, on the tailnet). When the job's runner exits the PID namespace dies with every
+# process the job left behind.
+set -euo pipefail
+
+slot=${1:-}
+[[ $slot =~ ^([1-9]|1[0-9])$ ]] || { printf 'usage: ci-slot <1-19>\n' >&2; exit 2; }
+
+CI_RUNNER_DIR=${CI_RUNNER_DIR:-/opt/ci-runner}
+# shellcheck source=../config.env
+source "$CI_RUNNER_DIR/config.env"
+
+# 75 (EX_TEMPFAIL) = not wanted now; the unit stops without a restart (ci-slot@.service) and
+# ci-runner-reconcile.timer starts it again once the configuration wants it.
+if [[ $CI_ENABLED != 1 ]] || ((slot > CI_SLOTS)); then
+  printf 'slot %s: off (CI_ENABLED=%s CI_SLOTS=%s)\n' "$slot" "$CI_ENABLED" "$CI_SLOTS"
+  exit 75
+fi
+
+dir=$HOME/slots/$slot
+mkdir -p "$dir"
+# RootlessKit's API socket and state; under the slot, not /run/user/<ci>, which the slot hides.
+state=$dir/rootlesskit
+rm -rf "$state"
+
+exec rootlesskit \
+  --state-dir="$state" \
+  --net=pasta --pasta-binary="$CI_RUNNER_DIR/bin/ci-pasta" \
+  --disable-host-loopback --port-driver=none \
+  --copy-up=/etc \
+  --pidns --propagation=rslave \
+  "$CI_RUNNER_DIR/bin/ci-slot-inner" "$slot"

@@ -1,0 +1,11 @@
+{
+  "name": "@magoz/ci-protocol",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./run": "./run.ts"
+  },
+  "dependencies": {
+    "effect": "4.2.1"
+  }
+}

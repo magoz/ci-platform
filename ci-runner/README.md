@@ -1,0 +1,57 @@
+# Linux slot runtime
+
+The Go scheduler in `listener/` shares one pool between
+repository scale sets and explicit private submissions. `bin/` owns runner startup, authentication
+and isolation. `system/` and `units/` contain provisioning rules and services.
+
+Run `bun run test:runner` on Linux with Bash, jq, OpenSSL, Python, GNU tools and Go. ShellCheck
+and nftables checks run when available. Run `go test -race ./...` from `listener/` for concurrency
+changes. The suite uses fake GitHub responses and a temporary spool. `testdata/` is never deployed.
+
+## Deployment contract
+
+The deployment must assemble this directory with four host files before running an installer:
+
+- config.env: trusted repositories, slots, budgets, tool versions and network settings
+- verify-isolation.sh: executable probes for the host's network and filesystem
+- system/home-ci.mount: storage for the isolated user's home
+- system/user-slice.conf: CPU, memory and IO limits
+
+Use the host wrappers for `install.sh`, `setup-root.sh` and `setup-app-token.sh`. The last two
+require root. App private keys stay on the host. Adding credentials never registers repositories.
+Shared-write repositories keep hosted CI; private jobs require explicit local submission.
+
+## Host policy
+
+Set `CI_PERSONAL_LOGIN` to the lowercase GitHub login, `CI_TRUSTED_ACTOR_ID` to its numeric
+ID and `CI_TRUSTED_AUTHORS` to a single-quoted, space-separated list of author emails.
+The listener must own all enabled slots. Before registration it checks the App's view of
+collaborators (only that ID by default), private same-repo runs, initiator, rerun actor and head
+author. The job-start hook checks the actual run against the IDs sent with its JIT config.
+An anonymous assignment waits for GitHub to name it. A denied run can block its whole set.
+Inspect `ci runner logs`. Only install on exclusively controlled repositories: email is
+metadata, not a signature, and trusted workflows control what code they check out. Local
+Box snapshots check author email at submission; the operator must trust the snapshot.
+
+`CI_READ_ONLY_EXCEPTION=owner/repo:reader-id` permits one named reader on exactly one
+private repository with forking disabled. Onboarding and each registration verify all five
+permission flags and the read role. The reader can never trigger a Box job.
+
+`CI_ADAPTIVE=1` reduces admission to half or a quarter at Linux memory PSI 15/30 or CPU
+PSI 45/75 (maximum of 10 and 60 second averages). Recovery restores configured limits.
+`ci runner history` lists the last 200 observed job completions from listener state. Hosted
+minutes are the sum of job wall times rounded up individually, not a bill. API cache hits
+are conditional GitHub reads returning 304 since listener start.
+
+## Operation
+
+Point `CI_RUNNER_HOST` at the deployment directory (default `~/.config/ci/runner`).
+Use `ci runner status`, `doctor`, `logs`, `drain`, `resume`, `upgrade` and `rollback`.
+`ci repo add owner/repo --dry` checks App access, exclusive ownership, active workflows and
+runner visibility. Without `--dry` it edits only the host config. Review workflow labels,
+App administration write access and mirror SSH access before committing and upgrading.
+
+From a verified, clean Linux checkout run `ci-runner/release.sh`. Publish the CLI, runtime
+tar and checksums from dist under the printed release tag. The host pins both commit and
+archive SHA-256. A host without a CI clone can download the assets with gh. Keep Go, the
+module cache or network access for the listener build, Bash and systemd on the target.

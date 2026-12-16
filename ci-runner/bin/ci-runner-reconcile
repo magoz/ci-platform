@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# ci's `ci-runner-reconcile.service` (every minute, ci-runner.md): start each wanted slot unit that
+# is not running. Raising CI_SLOTS or re-enabling takes effect within a minute; a slot no longer
+# wanted (above CI_SLOTS, or CI_ENABLED=0) finishes its job, then exits 75 and stays stopped.
+set -euo pipefail
+CI_RUNNER_DIR=${CI_RUNNER_DIR:-/opt/ci-runner}
+# shellcheck source=../config.env
+source "$CI_RUNNER_DIR/config.env"
+[[ $CI_ENABLED == 1 ]] || exit 0
+for ((slot = 1; slot <= CI_SLOTS && slot <= 19; slot++)); do
+  systemctl --user is-active --quiet "ci-slot@$slot.service" ||
+    systemctl --user start --no-block "ci-slot@$slot.service"
+done

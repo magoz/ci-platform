@@ -1,0 +1,10 @@
+[Unit]
+Description=ci-runner: renew the GitHub App installation token for %i
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=20min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+# ci's user unit (setup-root.sh installs and enables it; ci's lingering manager starts it at boot).
+[Unit]
+Description=Start the wanted CI runner slots every minute
+Documentation=https://github.com/magoz/ci-platform/blob/main/ci-runner/README.md
+
+[Timer]
+OnStartupSec=15s
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

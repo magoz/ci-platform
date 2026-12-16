@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Every push runs the whole local gate first (GitHub runs no CI for this repository yet).
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+exec bun run verify
