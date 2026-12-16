@@ -8,6 +8,7 @@ Use fictional fixtures. Keep host settings and credentials outside this reposito
 
 ## Release
 
-From a clean verified Linux commit, run `bun run pack:cli`, then `npm pack ./dist/npm`.
-Install the tarball in a fresh prefix, check `ci --version` and `ci --help`, then publish that
-same tarball with public access. Build host artifacts with `ci-runner/release.sh`.
+Bump the version in `package.json`, commit and push main, then push the matching `vX.Y.Z` tag.
+GitHub Actions verifies the commit, installs the packed CLI in a fresh prefix and publishes
+that tarball with npm trusted publishing and provenance. Reruns skip published versions.
+Build host artifacts separately with `ci-runner/release.sh`.
