@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// QueueV2 is the listener's queue.json (version 2; the minter's is version 1), from its own
-// state: per class the jobs assigned (waiting for a runner, with why: "budget" or "slot"),
+// QueueV2 is the listener's queue.json (version 2; the retired minter's was version 1), from its
+// own state: per class the jobs assigned (waiting for a runner, with why: "budget" or "slot"),
 // starting (a runner on its way: the set's oldest waiting jobs) and running, each with its
 // repository, run, job and first sight; and `order`, the waiting jobs in the allocator's order.
 type QueueV2 struct {

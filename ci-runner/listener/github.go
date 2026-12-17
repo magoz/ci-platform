@@ -20,12 +20,13 @@ import (
 )
 
 // The GitHub the listener talks to, behind two ports (tests fake them): the scale sets' service
-// (actions/scaleset: sets, sessions, JIT configs) and the REST API (runners, a run's jobs), both
-// with the minter's App installation token (ci-runner.md § The minter's GitHub App), read from
-// root's token service's directory; never the App's key.
 
-// Token: the App's installation token as the minter takes it (`app_token`): while it has five
-// minutes left, else none.
+// (actions/scaleset: sets, sessions, JIT configs) and the REST API (runners, a run's jobs), both
+// with the App's installation token (ci-runner.md § The minter's GitHub App: root's token service,
+// kept for the listener), read from its directory; never the App's key.
+
+// Token: the App's installation token as `ci-runner-auth` takes it (`app_token`): while it has
+// five minutes left, else none.
 type Token struct {
 	Value   string
 	Expires int64

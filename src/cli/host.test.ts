@@ -6,19 +6,12 @@ import { runnerLogsArgs, runnerLogUnits } from './host.ts'
 const operatorUnits = join(import.meta.dirname, '../../ci-runner/units/operator')
 
 describe('ci runner logs', () => {
-  it('reads the listener, the minter, the mirrors and the tools, the last 100 lines', () => {
-    expect(runnerLogUnits).toEqual([
-      'box-listener',
-      'ci-runner-mint',
-      'ci-runner-mirror',
-      'ci-runner-tools'
-    ])
+  it('reads the listener, the mirrors and the tools, the last 100 lines', () => {
+    expect(runnerLogUnits).toEqual(['box-listener', 'ci-runner-mirror', 'ci-runner-tools'])
     expect(runnerLogsArgs).toEqual([
       '--user',
       '-u',
       'box-listener',
-      '-u',
-      'ci-runner-mint',
       '-u',
       'ci-runner-mirror',
       '-u',

@@ -44,7 +44,6 @@ repos=$CI_REPOS
 [[ " ${repos,,} " == *" ${repo,,} "* ]] || repos+=" $repo"
 sed -e "s|^CI_REPOS=.*|CI_REPOS='$repos'|" \
     -e "s|^CI_LISTENER_REPOS=.*|CI_LISTENER_REPOS='$CI_LISTENER_REPOS $repo'|" "$host" >"$next"
-"$here/bin/ci-runner-mint" --check-config "$next"
 (cd "$here/listener" && GOTOOLCHAIN=local "$go" run -mod=readonly . --check-config "$next")
 chmod --reference="$host" "$next"
 mv -T "$next" "$host"

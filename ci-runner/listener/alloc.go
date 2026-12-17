@@ -11,13 +11,13 @@ import (
 // runner takes the set's oldest assigned job, so choosing the set is choosing the job.
 //
 // Order: gate jobs and normal jobs first seen more than CI_LISTENER_AGE ago (aged: they join the
-// gates, never pass them), then tail, normal and light jobs; within a rank by first sight (as the
-// minter's aging lifts `other` to `release`, merge-queue ADR 0002). Budgets in runners at once:
-// heavy (gate and normal together), light and tail, each never exceeded; a job whose class is at
-// its budget waits while a lower-ranked one of another class may take the slot. Within heavy, the
-// gate reserve (CI_LISTENER_GATE_RESERVE): a normal job not aged gets a runner only while normal
-// runners number fewer than heavy less the reserve (else it waits: `reserve`), so the reserve is
-// free when a gate comes; an aged one competes as a gate, uncapped. Nothing is preempted.
+// gates, never pass them), then tail, normal and light jobs; within a rank by first sight. Budgets
+// in runners at once: heavy (gate and normal together), light and tail, each never exceeded; a job
+// whose class is at its budget waits while a lower-ranked one of another class may take the slot.
+// Within heavy, the gate reserve (CI_LISTENER_GATE_RESERVE): a normal job not aged gets a runner
+// only while normal runners number fewer than heavy less the reserve (else it waits: `reserve`), so
+// the reserve is free when a gate comes; an aged one competes as a gate, uncapped. Nothing is
+// preempted.
 
 // Rank: the allocator's order of a waiting job (0 first).
 func Rank(job *Job, age time.Duration, now time.Time) int {

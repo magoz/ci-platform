@@ -6,6 +6,9 @@ import { command, commandOutput } from './process/command-output.ts'
 // The checkout `merge-queue` runs from, when it runs from source.
 const checkout = fileURLToPath(new URL('..', import.meta.url))
 
+/** The package's version (`0.1.4`), what a CLI and a service compare. */
+export const packageVersion = packageJson.version
+
 /**
  * This build's version: the package's, then the commit it is: the one a build was made from
  * (`bun run build` defines `process.env.MERGE_QUEUE_BUILD_COMMIT`), else the checkout's `HEAD` when

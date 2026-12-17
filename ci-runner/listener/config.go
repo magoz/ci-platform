@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-// Config is what the listener reads from config.env (ci-runner.md § The listener), every second,
-// as the minter does: a change applies without a restart, but for the repositories and the set
-// tag, which name the scale sets (a change of those rebuilds the sessions).
+// Config is what the listener reads from config.env (ci-runner.md § The listener), every second: a
+// change applies without a restart, but for the repositories and the set tag, which name the
+// scale sets (a change of those rebuilds the sessions).
 type Config struct {
 	Personal string
 	Trust    Trust
@@ -24,7 +24,7 @@ type Config struct {
 	Enabled bool
 	// CI_SLOTS: slots above it are off (ci-slot exits 75).
 	Slots int
-	// CI_LISTENER_SLOTS: the slots the listener answers, the minter never (a static split).
+	// CI_LISTENER_SLOTS: the slots the listener answers (every enabled one in trusted mode).
 	ListenerSlots []int
 	// CI_LISTENER_REPOS: the repositories with scale sets, each one set a class.
 	Repos []string
@@ -44,7 +44,7 @@ type Config struct {
 	MaxAssigned int
 	// CI_LISTENER_START_TIMEOUT: a runner that took no job by then is deleted and replaced.
 	StartTimeout time.Duration
-	// CI_LISTENER_PREFIX: runner names, `<prefix>-<slot>-<unix time>` (never the minter's `box-`).
+	// CI_LISTENER_PREFIX: runner names, `<prefix>-<slot>-<unix time>`.
 	Prefix string
 	// CI_LISTENER_RUNNER_GROUP: the runner group of every set (1, "Default", on a personal repo).
 	RunnerGroup int
@@ -202,10 +202,8 @@ func NewConfig(values map[string]string) (Config, error) {
 	if config.SetTag != "" && !wordPattern.MatchString(config.SetTag) {
 		problems = append(problems, fmt.Errorf("CI_LISTENER_SET_TAG %q is not [a-z0-9]+", config.SetTag))
 	}
-	// The minter deletes idle runners named `box-…`: a listener's must never look like one.
-	if !prefixPattern.MatchString(config.Prefix) || config.Prefix == get("CI_NAME_PREFIX", "box") {
-		problems = append(problems, fmt.Errorf("CI_LISTENER_PREFIX %q must be [a-z][a-z0-9]* and not "+
-			"the minter's CI_NAME_PREFIX", config.Prefix))
+	if !prefixPattern.MatchString(config.Prefix) {
+		problems = append(problems, fmt.Errorf("CI_LISTENER_PREFIX %q must be [a-z][a-z0-9]*", config.Prefix))
 	}
 	return config, errors.Join(problems...)
 }
@@ -216,7 +214,7 @@ func validRepo(repo string) bool {
 }
 
 // ParseSlots reads CI_LISTENER_SLOTS: slot numbers (1-19) and ranges (`13-16`), spaces or commas
-// apart, as the minter does (`listener_slot`).
+// apart.
 func ParseSlots(text string) ([]int, error) {
 	var slots []int
 	for _, field := range strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r == ',' }) {

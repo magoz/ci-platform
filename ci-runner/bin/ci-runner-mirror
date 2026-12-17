@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
 # The read-only mirror of each repository the slots check out from (CI_RUNNER_DIR/mirror/<repo>.git,
 # the operator's, 0644 under /opt/ci-runner's 2750): cloned once, then fetched over the operator's
-# own SSH access. Run by operator only: ci-runner-mirror.timer every 30 s, and the minter on its own
-# cadence (both through this script, so one lock per repository keeps them apart). Jobs only read
-# their own repository's (the slot hides the others); a commit newer than the last fetch a job
-# fetches itself, with its own token.
+# own SSH access. Run by operator only: ci-runner-mirror.timer every 30 s (one lock per repository
+# keeps a run by hand apart from the timer's). Jobs only read their own repository's (the slot
+# hides the others); a commit newer than the last fetch a job fetches itself, with its own token.
 #
 #   ci-runner-mirror           every repository of CI_REPOS, in parallel
 #   ci-runner-mirror REPO...   these repositories only
 #
 # A repository whose lock is held (a fetch still running) is skipped, and so is one fetched less
-# than CI_MIRROR_FRESH seconds ago (20: the timer and the minter, each every 30 s, fetch it about
-# once between them). Exits 1 when a clone or a fetch failed (logged; the next run tries again), so
-# the timer's unit shows it; install.sh check flags a mirror not fetched for 10 minutes.
+# than CI_MIRROR_FRESH seconds ago (20: a run by hand just after the timer's fetches nothing new).
+# Exits 1 when a clone or a fetch failed (logged; the next run tries again), so the timer's unit
+# shows it; install.sh check flags a mirror not fetched for 10 minutes.
 set -euo pipefail
 
 CI_RUNNER_DIR=${CI_RUNNER_DIR:-/opt/ci-runner}
 CI_MIRROR_FRESH=${CI_MIRROR_FRESH:-20}
-# The locks: in the operator's runtime directory, out of ci's reach (the minter passes its own).
+# The locks: in the operator's runtime directory, out of ci's reach.
 RUNTIME=${CI_MIRROR_RUNTIME:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ci-runner}
 
 # log LEVEL MESSAGE: to stderr; with the syslog level prefix journald reads (4 warning, 5 notice)

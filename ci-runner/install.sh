@@ -6,7 +6,8 @@
 #   install.sh apply     copy bin/, config.env and the isolation test to /opt/ci-runner, build
 #                        box-listener (listener/, Go) into /opt/ci-runner/bin, prewarm Node and
 #                        pnpm into /opt/ci-runner/tools, install and (re)start the operator's
-#                        ci-runner-mint.service and box-listener.service, and enable
+#                        box-listener.service, remove the retired minter (its unit and script),
+#                        and enable
 #                        ci-runner-mirror.timer (the mirrors, every 30 s), ci-runner-tools.timer
 #                        (Node and pnpm, daily) and ci-load-sample.timer (the load log
 #                        ci-day-report reads); slots take new scripts at their next job. The
@@ -25,9 +26,9 @@ source "$HERE/bin/ci-runner-auth"
 OPT=${CI_RUNNER_DIR:-/opt/ci-runner}
 SPOOL=${CI_RUNNER_SPOOL:-/var/lib/ci-runner}
 UNIT_DIR=$HOME/.config/systemd/user
-# the operator's user units (units/operator): the minter, the listener, and the mirrors', the tools'
-# and the load sampler's services and timers.
-ACME_UNITS=(ci-runner-mint.service box-listener.service ci-runner-mirror.service
+# the operator's user units (units/operator): the listener, and the mirrors', the tools' and the
+# load sampler's services and timers.
+ACME_UNITS=(box-listener.service ci-runner-mirror.service
   ci-runner-mirror.timer ci-runner-tools.service ci-runner-tools.timer ci-load-sample.service
   ci-load-sample.timer)
 # The timers among them: enabled and started by apply, active in check.
@@ -50,7 +51,6 @@ declare -A FILES=(
   [bin/ci-private]=bin/ci-private
   [bin/ci-pasta]=bin/ci-pasta
   [bin/ci-runner-reconcile]=bin/ci-runner-reconcile
-  [bin/ci-runner-mint]=bin/ci-runner-mint
   [bin/ci-runner-mirror]=bin/ci-runner-mirror
   [bin/ci-runner-auth]=bin/ci-runner-auth
   [bin/ci-runner-tools]=bin/ci-runner-tools
@@ -102,9 +102,10 @@ sets_ready_problem() {
 # budget (nothing when it holds): above step 3's heavy 6 (4d: 11, two gates' waves at once, about
 # 38 GB at peak) the owner's guard must stand, a MemoryMax of at least 40 GiB (ci-runner.md § Two
 # full runs at a time; a boot brings back system/user-slice.conf's 24 GB, under which heavy work
-# throttles and times out). No cap (`infinity`) or one that cannot be read counts as missing.
+# throttles and times out). No cap (`infinity`) or one that cannot be read counts as missing. An
+# unset CI_LISTENER_HEAVY is the listener's default, 10.
 heavy_memory_problem() {
-  local max=$1 heavy=$2
+  local max=$1 heavy=${2:-10}
   ((heavy > 6)) || return 0
   [[ $max =~ ^[0-9]+$ ]] && ((max >= 40 * 1073741824)) && return 0
   printf "ci's slice MemoryMax is %s, not at least 40 GiB, while CI_LISTENER_HEAVY is %s (above 6): " \
@@ -204,8 +205,13 @@ case $MODE in
       cmp -s "$HERE/units/operator/$unit" "$UNIT_DIR/$unit" && ok "$unit matches" ||
         bad "$unit differs (install.sh apply)"
     done
-    systemctl --user is-active --quiet ci-runner-mint.service && ok 'ci-runner-mint.service active' ||
-      bad 'ci-runner-mint.service not active'
+    # The retired minter: gone since ci 0.1.5 (apply removes it).
+    if [[ -e $UNIT_DIR/ci-runner-mint.service || -e $OPT/bin/ci-runner-mint ]] ||
+      systemctl --user is-active --quiet ci-runner-mint.service; then
+      bad 'the retired ci-runner-mint is still installed or running (install.sh apply removes it)'
+    else
+      ok 'no ci-runner-mint (retired)'
+    fi
     built=$("$OPT/bin/box-listener" --version 2>/dev/null || true)
     [[ $built == "$(listener_hash)" ]] && ok "box-listener built from listener/ ($built)" ||
       bad "box-listener is ${built:-missing}, listener/ is $(listener_hash) (install.sh apply)"
@@ -275,9 +281,6 @@ case $MODE in
     else
       cp "$HERE/config.env" "$config"
     fi
-    # A config the minter would refuse (an unknown priority class) is not installed.
-    "$HERE/bin/ci-runner-mint" --check-config "$config" ||
-      { rm -f "$config"; die 'config.env refused: nothing installed'; }
     # The listener, built first: a build that fails, or a config it would refuse, installs nothing.
     listener=$(mktemp)
     build_listener "$listener" || { rm -f "$config" "$listener"; die 'box-listener does not build: nothing installed'; }
@@ -300,15 +303,18 @@ case $MODE in
     for unit in "${ACME_UNITS[@]}"; do
       install -m 0644 "$HERE/units/operator/$unit" "$UNIT_DIR/$unit"
     done
+    # The retired minter (before ci 0.1.5): stopped, disabled, its unit and script gone.
+    if [[ -e $UNIT_DIR/ci-runner-mint.service ]]; then
+      systemctl --user disable --now --quiet ci-runner-mint.service || true
+      rm -f "$UNIT_DIR/ci-runner-mint.service"
+      ok 'the retired ci-runner-mint.service stopped and removed'
+    fi
+    rm -f "$OPT/bin/ci-runner-mint"
     systemctl --user daemon-reload
-    systemctl --user enable --quiet ci-runner-mint.service
     for timer in "${ACME_TIMERS[@]}"; do
       systemctl --user enable --now --quiet "$timer"
     done
     ok 'ci-runner-mirror.timer, ci-runner-tools.timer and ci-load-sample.timer running'
-    # Stateless between passes (a slot waiting on an answer asks again), so always restart.
-    systemctl --user restart ci-runner-mint.service
-    ok 'ci-runner-mint.service running'
     # Its state survives a restart (state.json), and a stop closes its sessions: restart too. With
     # no CI_LISTENER_SLOTS it exits at once and stays stopped.
     systemctl --user enable --quiet box-listener.service
@@ -324,8 +330,6 @@ case $MODE in
       gh_ "repos/$repo/actions/runners?per_page=100" \
         --jq '.runners[] | "  \(.name)  \(.status)  busy=\(.busy)"'
     done
-    printf '\nthe minter would mint now for: %s\n' \
-      "$("$OPT/bin/ci-runner-mint" --plan 2>/dev/null | sort | uniq -c | tr '\n' ' ')"
     if [[ -f $LISTENER_RUNTIME/queue.json ]]; then
       printf '\nthe listener (slots %s): %s\n' "$(live_config_value CI_LISTENER_SLOTS)" \
         "$(jq -r '[.classes | to_entries[] | "\(.key): \(.value.running | length) running, \(.value.starting | length) starting, \(.value.assigned | length) waiting"] | join("; ")' \
@@ -340,11 +344,10 @@ case $MODE in
   drain)
     set_enabled 0
     ok 'CI_ENABLED=0: slots stop after their job'
-    prefix=$(live_config_value CI_NAME_PREFIX)
     lprefix=$(live_config_value CI_LISTENER_PREFIX)
     for repo in $(live_repos); do
       gh_ "repos/$repo/actions/runners?per_page=100" \
-        --jq ".runners[] | select(.name | startswith(\"$prefix-\") or startswith(\"${lprefix:-boxl}-\"))
+        --jq ".runners[] | select(.name | startswith(\"${lprefix:-boxl}-\"))
           | select(.busy | not) | .id" |
         while read -r id; do
           gh_ "repos/$repo/actions/runners/$id" -X DELETE >/dev/null &&

@@ -233,7 +233,7 @@ export const gateRun = (request: GateRequest, prepared: Prepared) =>
       since,
       queueCap: prepared.mode === 'shared' ? Option.none() : Option.some(env.timings.queueCap),
       runCap: env.timings.runCap,
-      labels: labelsFor(config.runnerLabels, request.repo, yield* setTagOf(env)),
+      labels: labelsFor(request.repo, yield* setTagOf(env)),
       cancelOnTimeout: true,
       onAdmitted: at => journal.record({ admittedAt: at }),
       onPool: pool => journal.record({ gatePool: pool })
@@ -359,7 +359,7 @@ export const headChecks = (
       since: dispatchedAt,
       queueCap: Option.none(),
       runCap: env.timings.checksCap,
-      labels: labelsFor(config.runnerLabels, request.repo, yield* setTagOf(env)),
+      labels: labelsFor(request.repo, yield* setTagOf(env)),
       cancelOnTimeout: false,
       onAdmitted: () => Effect.void
     })

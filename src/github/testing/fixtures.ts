@@ -60,7 +60,7 @@ export const jobFixture = (
   conclusion,
   started_at: '2026-12-08T10:01:00Z',
   completed_at: conclusion === null ? null : '2026-12-08T10:10:00Z',
-  labels: ['self-hosted', 'box'],
-  runner_name: 'box-1-1',
+  labels: ['web-gate'],
+  runner_name: 'boxl-1-1',
   ...overrides
 })

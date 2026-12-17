@@ -10,12 +10,12 @@ import (
 	"time"
 )
 
-// The spool between ci's slots and operator (ci-runner.md § How it runs), the minter's protocol: a
-// slot writes a 32-hex nonce to requests/slot-N, the answer is jit/slot-N (the nonce, the runner
-// config, repository and authorized runs for GitHub, 0640, written whole), the slot writes the nonce to
-// requests/ack-N once it read it and the answer is deleted at once (else after answerTTL).
-// Requests are untrusted (any ci process can write them): a regular file, never followed through a
-// link, at most 64 bytes, a 32-hex nonce.
+// The spool between ci's slots and operator (ci-runner.md § How it runs), the retired minter's
+// protocol: a slot writes a 32-hex nonce to requests/slot-N, the answer is jit/slot-N (the nonce,
+// the runner config, repository and authorized runs for GitHub, 0640, written whole), the slot
+// writes the nonce to requests/ack-N once it read it and the answer is deleted at once (else after
+// answerTTL). Requests are untrusted (any ci process can write them): a regular file, never
+// followed through a link, at most 64 bytes, a 32-hex nonce.
 type Spool struct {
 	Requests string
 	Answers  string
@@ -26,7 +26,7 @@ var (
 	configPattern = regexp.MustCompile(`^[A-Za-z0-9+/=]+$`)
 )
 
-// An answer nobody picked up goes after this (the minter's CI_ANSWER_TTL).
+// An answer nobody picked up goes after this.
 const answerTTL = 60 * time.Second
 
 // readNonce: the nonce in a request or ack file, or "" when it is not one.
@@ -94,7 +94,7 @@ func (s Spool) publish(slot int, nonce, config, repo string, allowed ...int64) e
 }
 
 // Tidy: answers their slot acknowledged go at once, those nobody picked up after answerTTL; the
-// acks go. Only the listener's slots (the minter tidies the same way for all: either may first).
+// acks go. Only the listener's slots.
 func (s Spool) Tidy(slots []int, now time.Time) {
 	for _, slot := range slots {
 		answer := filepath.Join(s.Answers, fmt.Sprintf("slot-%d", slot))

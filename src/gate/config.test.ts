@@ -59,6 +59,19 @@ describe('readRepoConfig', () => {
     }).pipe(Effect.provide(services))
   )
 
+  it.live('ignores runnerLabels, the retired minter’s labels a file may still carry', () =>
+    Effect.gen(function* () {
+      const config = yield* readRepoConfig(
+        commitWith(
+          JSON.stringify({ runnerLabels: { full: 'box', light: 'box-light' }, deploy: null })
+        ),
+        'HEAD'
+      )
+
+      expect(config).toEqual({ ...defaultRepoConfig, deploy: null })
+    }).pipe(Effect.provide(services))
+  )
+
   it.live('refuses a key it does not know (a typo), a wrong type, and broken JSON', () =>
     Effect.gen(function* () {
       for (const text of ['{"requiredJob": ["static"]}', '{"mergeMethod": "fast-forward"}', '{']) {

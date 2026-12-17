@@ -8,41 +8,13 @@ import { memoryJournal } from './journal.ts'
 import { admittedAt, cancelConfirmed, failedJobs, labelsFor, poolOf, waitForRun } from './runs.ts'
 import { fastTimings, repo } from './testing/scenario.ts'
 
-const labels = { full: 'box', light: 'box-light' }
+const labels = labelsFor('acme/web')
 
 describe('admittedAt', () => {
-  it('is the earliest start of a job on a full box runner: not skipped, light or hosted', () => {
-    const jobs = [
-      jobFixture(1, 'quarantine-plan', 'success', {
-        labels: ['self-hosted', 'box-light'],
-        started_at: '2026-12-08T10:00:00Z'
-      }),
-      jobFixture(2, 'gate-verified', 'skipped', { started_at: '2026-12-08T10:00:01Z' }),
-      jobFixture(3, 'unit', null, { started_at: '2026-12-08T10:05:00Z' }),
-      jobFixture(4, 'static', null, { started_at: '2026-12-08T10:04:00Z' }),
-      jobFixture(5, 'e2e', null, { status: 'queued', started_at: null }),
-      // Queued for a runner: GitHub already gives it a start, earlier than any real one.
-      jobFixture(7, 'db', null, { status: 'queued', started_at: '2026-12-08T09:58:00Z' }),
-      // A job on GitHub's runners (`gate-verified`'s kind) starts at once: not the machine's.
-      jobFixture(6, 'gate-verified', 'success', {
-        labels: ['ubuntu-latest'],
-        started_at: '2026-12-08T09:59:00Z'
-      })
-    ]
-
-    expect(admittedAt(jobs, labels)).toEqual(Option.some(Date.parse('2026-12-08T10:04:00Z')))
-    expect(admittedAt(jobs.slice(0, 2), labels)).toEqual(Option.none())
-  })
-
-  it("is a heavy scale set's first start on the listener: its tail and light are not", () => {
-    const listener = labelsFor(labels, 'acme/web')
-
-    expect(listener.sets).toEqual(['web-gate', 'web-normal'])
+  it("is a heavy scale set's first start: not skipped, queued, tail, light or hosted", () => {
+    expect(labels.sets).toEqual(['web-gate', 'web-normal'])
     // The box's CI_LISTENER_SET_TAG names its sets (the proofs' `proof`).
-    expect(labelsFor(labels, 'acme/web', 'proof').sets).toEqual([
-      'web-proof-gate',
-      'web-proof-normal'
-    ])
+    expect(labelsFor('acme/web', 'proof').sets).toEqual(['web-proof-gate', 'web-proof-normal'])
 
     const jobs = [
       jobFixture(1, 'test', 'success', {
@@ -53,60 +25,58 @@ describe('admittedAt', () => {
         labels: ['web-light'],
         started_at: '2026-12-10T10:01:00Z'
       }),
-      jobFixture(3, 'static', null, { labels: ['web-gate'], started_at: '2026-12-10T10:03:00Z' }),
-      jobFixture(4, 'unit (all)', null, {
-        labels: ['web-gate'],
-        status: 'queued',
-        started_at: null
+      jobFixture(3, 'gate-verified', 'skipped', { started_at: '2026-12-10T10:01:30Z' }),
+      jobFixture(4, 'static', null, { started_at: '2026-12-10T10:03:00Z' }),
+      // Queued for a runner: GitHub already gives it a start, earlier than any real one.
+      jobFixture(5, 'unit (all)', null, { status: 'queued', started_at: '2026-12-10T09:58:00Z' }),
+      // A job on GitHub's runners starts at once: not the machine's.
+      jobFixture(6, 'gate-verified', 'success', {
+        labels: ['ubuntu-latest'],
+        started_at: '2026-12-10T09:59:00Z'
+      }),
+      // The retired minter's labels: nothing serves them, not the box's.
+      jobFixture(7, 'e2e', null, {
+        labels: ['self-hosted', 'box'],
+        started_at: '2026-12-10T09:57:00Z'
       })
     ]
 
-    expect(admittedAt(jobs, listener)).toEqual(Option.some(Date.parse('2026-12-10T10:03:00Z')))
-    // Without the sets (before this), a listener's gate run was never admitted: its queue cap ran.
-    expect(admittedAt(jobs, labels)).toEqual(Option.none())
+    expect(admittedAt(jobs, labels)).toEqual(Option.some(Date.parse('2026-12-10T10:03:00Z')))
+    expect(admittedAt(jobs.slice(0, 3), labels)).toEqual(Option.none())
     expect(
       admittedAt(
-        [jobFixture(5, 'db', null, { labels: ['web-normal'], started_at: '2026-12-10T10:02:00Z' })],
-        listener
+        [jobFixture(8, 'db', null, { labels: ['web-normal'], started_at: '2026-12-10T10:02:00Z' })],
+        labels
       )
     ).toEqual(Option.some(Date.parse('2026-12-10T10:02:00Z')))
   })
 })
 
 describe('poolOf', () => {
-  const listener = labelsFor(labels, 'acme/notes')
+  const listener = labelsFor('acme/notes')
 
-  it("is the listener's when a job asks for its heavy sets, the minter's for its labels", () => {
+  it("is the listener's when a job asks for any of the repository's sets; else none", () => {
     const hosted = jobFixture(1, 'gate-verified', 'skipped', { labels: ['ubuntu-latest'] })
 
-    expect(
-      poolOf([hosted, jobFixture(2, 'static', null, { labels: ['notes-gate'] })], listener)
-    ).toEqual(Option.some('listener'))
-    // Step 4's window: notes in the listener's repos, its BOX_POOL not flipped: the minter's.
-    expect(poolOf([hosted, jobFixture(2, 'static', null)], listener)).toEqual(Option.some('minter'))
-    expect(
-      poolOf([jobFixture(3, 'fast-unit', null, { labels: ['self-hosted', 'box-light'] })], listener)
-    ).toEqual(Option.some('minter'))
-
-    // Any of its four sets: a run whose listed machine jobs are its tail or light ones is the
-    // listener's too.
-    for (const set of ['notes-tail', 'notes-light']) {
+    for (const set of ['notes-gate', 'notes-normal', 'notes-tail', 'notes-light']) {
       expect(poolOf([hosted, jobFixture(2, 'test', null, { labels: [set] })], listener)).toEqual(
         Option.some('listener')
       )
     }
 
-    expect(labelsFor(labels, 'acme/notes', 'proof').listenerSets).toEqual([
+    expect(labelsFor('acme/notes', 'proof').listenerSets).toEqual([
       'notes-proof-gate',
       'notes-proof-normal',
       'notes-proof-tail',
       'notes-proof-light'
     ])
-    // A set of another repository's is not this one's: the minter's labels decide, or none.
+    // Another repository's set, the retired minter's labels, only hosted jobs, none yet: none.
     expect(poolOf([jobFixture(2, 'static', null, { labels: ['web-gate'] })], listener)).toEqual(
       Option.none()
     )
-    // No machine job listed yet: none (the minter's rule meanwhile).
+    expect(
+      poolOf([jobFixture(2, 'static', null, { labels: ['self-hosted', 'box'] })], listener)
+    ).toEqual(Option.none())
     expect(poolOf([hosted], listener)).toEqual(Option.none())
     expect(poolOf([], listener)).toEqual(Option.none())
   })
@@ -234,7 +204,7 @@ describe('waitForRun', () => {
       })
 
       const journal = yield* memoryJournal()
-      const told = yield* Deferred.make<'listener' | 'minter'>()
+      const told = yield* Deferred.make<'listener'>()
 
       const env = Layer.succeed(GateEnv)({
         mirror: () => '/nowhere',
@@ -248,7 +218,7 @@ describe('waitForRun', () => {
         since: Date.now(),
         queueCap: Option.some(fastTimings.queueCap),
         runCap: fastTimings.runCap,
-        labels: labelsFor(labels, 'acme/web'),
+        labels,
         cancelOnTimeout: false,
         onAdmitted: () => Effect.void,
         onPool: pool => Deferred.succeed(told, pool).pipe(Effect.asVoid)
