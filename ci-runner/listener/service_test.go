@@ -364,6 +364,51 @@ func (h *harness) ledger() *Ledger {
 
 func nonce(n int) string { return fmt.Sprintf("%032x", n) }
 
+// A set fails authorization with enough demand to take every slot. The next pass must
+// serve another repository even though the clock hasn't advanced by a mint interval.
+func TestFailedAuthorizationLeavesSlotsFree(t *testing.T) {
+	for _, failure := range []error{&trustDenial{run: 7, reason: "untrusted"}, context.DeadlineExceeded} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			var checks atomic.Int32
+			var allow atomic.Bool
+			tune = func(s *Service) {
+				s.Authorize = func(_ context.Context, _ Trust, repo string, _ []int64) error {
+					if repo == "acme/web" {
+						checks.Add(1)
+						if !allow.Load() {
+							return failure
+						}
+					}
+					return nil
+				}
+			}
+			f := newFake()
+			// With the clock frozen, web sorts first on every pass.
+			h := newHarness(t, f, t.TempDir(), "CI_LISTENER_REPOS='acme/web acme/worker'\n")
+			for slot := 13; slot <= 16; slot++ {
+				h.ask(slot, nonce(slot))
+			}
+			f.send(t, "web-gate", assigned(7, "one", "two", "three", "four"))
+			eventually(t, "first check failed", func() bool { return checks.Load() > 0 })
+			f.send(t, "worker-gate", assigned(8, "one", "two"))
+			eventually(t, "both other jobs have runners", func() bool {
+				return len(h.ledger().Starting("worker-gate", h.s.Now(), time.Minute)) == 2
+			})
+			if checks.Load() != 1 || len(h.ledger().Runners) != 2 {
+				t.Fatalf("failed set kept trying or got a runner: %d checks", checks.Load())
+			}
+			allow.Store(true)
+			h.advance(mintInterval)
+			eventually(t, "recovered set gets the remaining two slots", func() bool {
+				return len(h.ledger().Starting("web-gate", h.s.Now(), time.Minute)) == 2
+			})
+			if checks.Load() != 3 {
+				t.Fatal("each runner needs fresh authorization")
+			}
+		})
+	}
+}
+
 func TestServesASlotFromItsSet(t *testing.T) {
 	f := newFake()
 	h := newHarness(t, f, t.TempDir(), "")

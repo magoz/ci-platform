@@ -51,12 +51,15 @@ type Service struct {
 	ensuredFor string
 	// The repositories left out (their client or a set of theirs failed), with why: no sessions,
 	// no runners, not in queue.json's `repos`; tried again every RepoRetry.
-	skipped  map[string]string
-	lastMint map[int]time.Time
-	minting  map[int]bool
-	said     map[string]string
-	queue    []byte
-	queueAt  time.Time
+	skipped map[string]string
+	// Authorization checks every waiting run of a set. A failed check delays that set
+	// until the next attempt, never the slot: no runner was requested from GitHub.
+	authRetry map[SetRef]time.Time
+	lastMint  map[int]time.Time
+	minting   map[int]bool
+	said      map[string]string
+	queue     []byte
+	queueAt   time.Time
 	// When a message last named each run (repository and run; job empty): the reconcile reads a
 	// run's jobs only once it has been quiet (CI_LISTENER_QUIET).
 	heard map[JobKey]time.Time
@@ -155,6 +158,7 @@ func (s *Service) Init() error {
 	s.spool = Spool{Requests: filepath.Join(s.Paths.Spool, "requests"),
 		Answers: filepath.Join(s.Paths.Spool, "jit")}
 	s.lastMint, s.minting = map[int]time.Time{}, map[int]bool{}
+	s.authRetry = map[SetRef]time.Time{}
 	if s.Tick == 0 {
 		s.Tick = time.Second
 	}
@@ -654,10 +658,19 @@ func (s *Service) tick(ctx context.Context) {
 	var mints []Mint
 	if s.clients != nil {
 		var demand []Demand
-		preview, _ := Plan(s.ledger, config, s.sets, free, now)
+		// Keep all sets visible in queue.json. Only scheduling skips the failed sets.
+		var eligible []SetRef
+		for _, set := range s.sets {
+			if now.Before(s.authRetry[set]) {
+				continue
+			}
+			delete(s.authRetry, set)
+			eligible = append(eligible, set)
+		}
+		preview, _ := Plan(s.ledger, config, eligible, free, now)
 		s.privateCapacity(config, free, waiting, preview)
 		config, free = s.budget(config, free)
-		mints, demand = Plan(s.ledger, config, s.sets, free, now)
+		mints, demand = Plan(s.ledger, config, eligible, free, now)
 		normal := s.ledger.Used()[Normal]
 		for _, m := range mints {
 			if m.Set.Class == Normal {
@@ -670,7 +683,7 @@ func (s *Service) tick(ctx context.Context) {
 		s.lastPass = now
 	}
 	for _, m := range mints {
-		s.minting[m.Slot], s.lastMint[m.Slot] = true, now
+		s.minting[m.Slot] = true
 	}
 	s.saveLocked()
 	s.mu.Unlock()
@@ -733,17 +746,18 @@ func (s *Service) recordDecision(set string, policy Trust, runs []int64, err err
 // mint: a runner of the set for the slot (its JIT config), recorded, then answered.
 func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 	s.mu.Lock()
+	// An earlier slot in this pass may already have failed this set's check.
+	_, failed := s.authRetry[m.Set]
 	sets, id := s.clients[m.Set.Repo], s.setIDs[m.Set.Name]
 	policy := s.config.Trust
 	runs := waitingRuns(s.ledger, m.Set.Name)
-	now := s.Now()
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.minting, m.Slot)
 		s.mu.Unlock()
 	}()
-	if sets == nil {
+	if sets == nil || failed {
 		return
 	}
 	if s.Authorize != nil {
@@ -752,10 +766,17 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 		done()
 		s.recordDecision(m.Set.Name, policy, runs, err)
 		if err != nil {
+			s.mu.Lock()
+			s.authRetry[m.Set] = s.Now().Add(mintInterval)
+			s.mu.Unlock()
 			s.Log.Warn("runner denied", "repo", m.Set.Repo, "runs", runs, "err", err)
 			return
 		}
 	}
+	s.mu.Lock()
+	now := s.Now()
+	s.lastMint[m.Slot] = now
+	s.mu.Unlock()
 	name := fmt.Sprintf("%s-%d-%d", prefix, m.Slot, now.Unix())
 	call, cancel := context.WithTimeout(ctx, callTimeout)
 	config, runnerID, err := sets.JIT(call, id, name)
