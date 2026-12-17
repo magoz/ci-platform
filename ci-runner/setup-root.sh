@@ -12,12 +12,12 @@
 #   3. ci's subordinate uid/gid range (its rootless containers' users)
 #   4. ci's home on the development volume, bind-mounted at /home/ci
 #   5. /opt/ci-runner (scripts and config: operator writes, ci reads) and /var/lib/ci-runner (the
-#      runner-config spool between ci's slots and the operator's minter)
+#      runner-config spool between ci's slots and the operator's listener)
 #   6. kernel modules rootless Docker cannot load from a user namespace
 #   7. ci's egress rules (nftables table inet ci_runner) and the unit that loads them at boot
 #   8. ci's slice caps (CPU, memory, IO) and its user manager's dependency on 4 and 7
 #   9. ci's user units (the slots and the timer that starts them)
-#  10. the operator's minter (ci-runner/install.sh apply, run as operator)
+#  10. the operator's listener (ci-runner/install.sh apply, run as operator)
 #  11. linger for ci: its user manager starts now and at every boot, and with it the slots
 set -euo pipefail
 
@@ -82,7 +82,7 @@ step "5. $OPT (operator writes, ci reads) and the spool $SPOOL"
 # setgid: files operator installs later get group ci. ci can read and run them, never change them.
 install -d -o "$OWNER" -g "$CI_USER" -m 2750 "$OPT" "$OPT/bin"
 install -d -o root -g root -m 0755 "$SPOOL"
-# Requests: ci writes them, operator (the minter) reads and removes them.
+# Requests: ci writes them, operator (the listener) reads and removes them.
 install -d -o "$CI_USER" -g "$OWNER" -m 0770 "$SPOOL/requests"
 # Answers (one-use runner configs): operator writes, ci reads.
 install -d -o "$OWNER" -g "$CI_USER" -m 2750 "$SPOOL/jit"
@@ -124,7 +124,7 @@ install -o "$CI_USER" -g "$CI_USER" -m 0644 "$HERE"/units/ci/* "$units/"
 ln -sfn ../ci-runner-reconcile.timer "$units/timers.target.wants/ci-runner-reconcile.timer"
 chown -h "$CI_USER:$CI_USER" "$units/timers.target.wants/ci-runner-reconcile.timer"
 
-step "10. the operator's minter and the scripts in $OPT (install.sh apply, as operator)"
+step "10. the operator's listener and the scripts in $OPT (install.sh apply, as operator)"
 runuser -u "$OWNER" -- env XDG_RUNTIME_DIR="/run/user/$OWNER_UID" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$OWNER_UID/bus" \
   bash "$HERE/install.sh" apply

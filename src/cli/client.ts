@@ -113,8 +113,8 @@ export const makeMergeQueueClient = (settings: ClientSettings) =>
       })
 
     /**
-     * An answer this CLI could not read: from a service of another release (its health says), the
-     * mismatch; else an unreadable answer.
+     * An answer this CLI could not read (a success's body, or a refusal's error): from a service of
+     * another release (its health says), the mismatch; else an unreadable answer.
      */
     const unreadable = (message: string): Effect.Effect<never, ClientError> =>
       http.execute(HttpClientRequest.get(`${base}/api/health`)).pipe(
@@ -146,7 +146,7 @@ export const makeMergeQueueClient = (settings: ClientSettings) =>
                 Effect.catch(error => unreadable(error.message))
               )
             : HttpClientResponse.schemaBodyJson(ApiError)(response).pipe(
-                Effect.mapError(() => unreachable(`answered ${response.status}`)),
+                Effect.catch(() => unreadable(`answered ${response.status}`)),
                 Effect.flatMap(body =>
                   Effect.fail(
                     new ServiceRefused({

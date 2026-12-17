@@ -323,6 +323,35 @@ describe('the CLI client', () => {
 
         expect(newer.message).toMatch(/^merge-queue serve \(0\.1\.9\) is older than this CLI/u)
 
+        // A refusal whose error this CLI cannot read (a newer reason): the mismatch too.
+        const refusing = HttpClient.make((request, url) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              url.pathname === '/api/health'
+                ? Response.json({ ok: true, version: '0.1.5+abc' })
+                : Response.json({ error: 'A_NEWER_REASON', detail: 'no' }, { status: 409 })
+            )
+          )
+        )
+
+        const refused = yield* (yield* makeMergeQueueClient({
+          port: 8321,
+          configFile: 'config.json',
+          token: Effect.succeed(Redacted.make(token)),
+          version: '0.1.4'
+        }).pipe(Effect.provideService(HttpClient.HttpClient, refusing)))
+          .merge({
+            repo: 'web',
+            pr: 1,
+            head,
+            review: 'ok'
+          })
+          .pipe(Effect.flip)
+
+        expect(refused).toBeInstanceOf(ServiceVersionMismatch)
+        expect(refused.message).toContain('pnpm add -g @magoz/ci@0.1.5')
+
         // The same release: an unreadable answer is the service's fault, said as before.
         const same = yield* (yield* client('0.1.4', '0.1.4+84e9fe8')).status.pipe(Effect.flip)
 

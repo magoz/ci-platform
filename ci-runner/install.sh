@@ -98,6 +98,25 @@ sets_ready_problem() {
     printf 'box-listener: %s scale sets ready, not %s (left out: %s; journalctl --user -u box-listener)' \
       "${sets:-no}" "$1" "${skipped:-none}"
 }
+# uncovered_slots LISTENER_SLOTS SLOTS: the slots 1..SLOTS (CI_SLOTS, 16 unset) that
+# LISTENER_SLOTS (CI_LISTENER_SLOTS: numbers and ranges, spaces or commas apart) leaves out, space
+# apart; nothing when it covers them all. With the minter retired, nothing answers such a slot: it
+# would wait for a runner config forever.
+uncovered_slots() {
+  local given=${1//[\'\"]/} slots=${2:-16} field low high slot
+  local -A covered=()
+  for field in ${given//,/ }; do
+    [[ $field =~ ^([0-9]+)(-([0-9]+))?$ ]] || continue
+    low=${BASH_REMATCH[1]}
+    high=${BASH_REMATCH[3]:-$low}
+    for ((slot = 10#$low; slot <= 10#$high; slot++)); do covered[$slot]=1; done
+  done
+  local -a missing=()
+  for ((slot = 1; slot <= slots; slot++)); do
+    [[ -n ${covered[$slot]:-} ]] || missing+=("$slot")
+  done
+  printf '%s' "${missing[*]}"
+}
 # heavy_memory_problem MEMORYMAX HEAVY: what is wrong with ci's slice cap for the listener's heavy
 # budget (nothing when it holds): above step 3's heavy 6 (4d: 11, two gates' waves at once, about
 # 38 GB at peak) the owner's guard must stand, a MemoryMax of at least 40 GiB (ci-runner.md § Two
@@ -221,6 +240,11 @@ case $MODE in
     else
       ok 'box-listener is no proof build'
     fi
+    # Every slot that may run a job is the listener's: nothing else answers one now.
+    uncovered=$(uncovered_slots "$(live_config_value CI_LISTENER_SLOTS | tr -d "'\"")" \
+      "$(live_config_value CI_SLOTS | tr -d "'\"")")
+    [[ -z $uncovered ]] && ok 'CI_LISTENER_SLOTS covers every slot up to CI_SLOTS' ||
+      bad "CI_LISTENER_SLOTS leaves slot(s) $uncovered out: nothing answers them (they wait forever)"
     if [[ -n $(live_config_value CI_LISTENER_SLOTS | tr -d "'\"") ]]; then
       systemctl --user is-active --quiet box-listener.service && ok 'box-listener.service active' ||
         bad 'box-listener.service not active (CI_LISTENER_SLOTS is set)'

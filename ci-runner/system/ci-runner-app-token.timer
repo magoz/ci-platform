@@ -1,6 +1,6 @@
-# Renews the minter's installation token (one hour) every 20 minutes, so it always has 40 left.
+# Renews the listener's installation token (one hour) every 20 minutes, so it always has 40 left.
 [Unit]
-Description=ci-runner: renew the minter's GitHub App installation token
+Description=ci-runner: renew the listener's GitHub App installation token
 
 [Timer]
 OnBootSec=30s

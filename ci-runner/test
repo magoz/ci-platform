@@ -364,6 +364,20 @@ out=$(printf 'level=INFO msg=listening\n' | sets_ready_problem 8)
 [[ $out == *'has not said "scale sets ready"'* ]] || fail "none yet: $out"
 printf 'ok: install.sh check reads the listener'"'"'s scale sets ready\n'
 
+# install.sh check's slot coverage: every slot up to CI_SLOTS (16 unset) is the listener's.
+(
+  source <(sed -n '/^uncovered_slots() {$/,/^}$/p' "$DIR/install.sh")
+  [[ -z $(uncovered_slots '1-16' 16) ]] || fail '1-16 covers 16 slots'
+  [[ -z $(uncovered_slots '1-8, 9 10-12' 12) ]] || fail 'numbers and ranges, commas or spaces'
+  [[ -z $(uncovered_slots '1-16' '') ]] || fail 'CI_SLOTS unset is 16'
+  [[ $(uncovered_slots '1-12' '') == '13 14 15 16' ]] || fail 'an unset CI_SLOTS (16) beyond 1-12'
+  [[ $(uncovered_slots '7-16' 16) == '1 2 3 4 5 6' ]] || fail "the minter's old slots 1-6 left out"
+  [[ $(uncovered_slots '' 3) == '1 2 3' ]] || fail 'no CI_LISTENER_SLOTS: every slot left out'
+  [[ -z $(uncovered_slots '1-19' 16) ]] || fail 'more than CI_SLOTS is no problem'
+  [[ -z $(uncovered_slots "'1-16'" 16) ]] || fail 'quoted as config.env writes it'
+)
+printf 'ok: install.sh check finds slots the listener does not answer\n'
+
 # install.sh check's memory warning: heavy above 6 wants ci's slice MemoryMax at least 40 GiB.
 # shellcheck disable=SC1090
 source <(sed -n '/^heavy_memory_problem() {$/,/^}$/p' "$DIR/install.sh")
