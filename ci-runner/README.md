@@ -29,6 +29,9 @@ The listener must own all enabled slots. Before registration it checks the App's
 collaborators (only that ID by default), private same-repo runs, initiator, rerun actor and head
 author. The job-start hook checks the actual run against the IDs sent with its JIT config.
 An anonymous assignment waits for GitHub to name it. A denied run can block its whole set.
+After a failed check the listener pauses that set for 15 seconds. A repository denial or
+an API timeout pauses all sets of that repository. Other repositories can use the slots
+on the next pass. Only eligible jobs count toward demand in the gate reserve statistics.
 `ci status` shows explicit workflow or repository denials. The merge queue stops and
 cancels its own rejected gate; transient API errors remain retryable. Inspect `ci runner logs`
 for details. Only install on exclusively controlled repositories: email is

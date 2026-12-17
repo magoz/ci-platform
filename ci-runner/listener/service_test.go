@@ -364,6 +364,76 @@ func (h *harness) ledger() *Ledger {
 
 func nonce(n int) string { return fmt.Sprintf("%032x", n) }
 
+// A set fails authorization with enough demand to take every slot. The next pass must
+// serve another repository without advancing the clock after the failure.
+func TestFailedAuthorizationLeavesSlotsFree(t *testing.T) {
+	for _, tc := range []struct {
+		failure error
+		sibling int // runners the same repository's light set should get during the pause
+	}{
+		{&trustDenial{run: 7, reason: "workflow"}, 1},
+		{&trustDenial{reason: "repository"}, 0},
+		{context.DeadlineExceeded, 0},
+	} {
+		t.Run(tc.failure.Error(), func(t *testing.T) {
+			var checks atomic.Int32
+			var allow atomic.Bool
+			started, finish := make(chan struct{}), make(chan struct{})
+			tune = func(s *Service) {
+				s.Authorize = func(ctx context.Context, _ Trust, repo string, runs []int64) error {
+					if repo == "acme/web" && len(runs) == 1 && runs[0] == 7 {
+						if checks.Add(1) == 1 {
+							close(started)
+							select {
+							case <-finish:
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+						}
+						if !allow.Load() {
+							return tc.failure
+						}
+					}
+					return nil
+				}
+			}
+			f := newFake()
+			// web sorts first on every pass, including ties within light.
+			h := newHarness(t, f, t.TempDir(), "CI_LISTENER_REPOS='acme/web acme/worker'\n")
+			for slot := 13; slot <= 16; slot++ {
+				h.ask(slot, nonce(slot))
+			}
+			f.send(t, "web-gate", assigned(7, "one", "two", "three", "four"))
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no authorization check")
+			}
+			f.send(t, "web-light", assigned(9, "lint"))
+			f.send(t, "worker-light", assigned(8, "one", "two"))
+			eventually(t, "other jobs waiting", func() bool { return len(h.ledger().Jobs) == 7 })
+			if tc.failure == context.DeadlineExceeded {
+				h.advance(callTimeout)
+			}
+			close(finish)
+			eventually(t, "both other jobs have runners", func() bool {
+				return len(h.ledger().Starting("worker-light", h.s.Now(), time.Minute)) == 2
+			})
+			if checks.Load() != 1 || len(h.ledger().Runners) != 2+tc.sibling {
+				t.Fatalf("wrong authorization scope: %d checks, %d runners", checks.Load(), len(h.ledger().Runners))
+			}
+			allow.Store(true)
+			h.advance(mintInterval)
+			eventually(t, "recovered set gets the remaining slots", func() bool {
+				return len(h.ledger().Starting("web-gate", h.s.Now(), time.Minute)) == 2-tc.sibling
+			})
+			if checks.Load() != int32(3-tc.sibling) {
+				t.Fatal("each runner needs fresh authorization")
+			}
+		})
+	}
+}
+
 func TestServesASlotFromItsSet(t *testing.T) {
 	f := newFake()
 	h := newHarness(t, f, t.TempDir(), "")

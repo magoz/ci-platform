@@ -51,12 +51,15 @@ type Service struct {
 	ensuredFor string
 	// The repositories left out (their client or a set of theirs failed), with why: no sessions,
 	// no runners, not in queue.json's `repos`; tried again every RepoRetry.
-	skipped  map[string]string
-	lastMint map[int]time.Time
-	minting  map[int]bool
-	said     map[string]string
-	queue    []byte
-	queueAt  time.Time
+	skipped map[string]string
+	// Authorization failures delay the affected sets, never the slot: no runner
+	// was requested from GitHub.
+	authRetry map[SetRef]time.Time
+	lastMint  map[int]time.Time
+	minting   map[int]bool
+	said      map[string]string
+	queue     []byte
+	queueAt   time.Time
 	// When a message last named each run (repository and run; job empty): the reconcile reads a
 	// run's jobs only once it has been quiet (CI_LISTENER_QUIET).
 	heard map[JobKey]time.Time
@@ -272,6 +275,7 @@ func (s *Service) generation(parent context.Context) error {
 		}
 	}
 	s.sets, s.setIDs, s.clients = nil, map[string]int{}, map[string]Sets{}
+	s.authRetry = map[SetRef]time.Time{}
 	s.mu.Unlock()
 	tokens := installations(s.Paths.TokenDir, config.Repos, s.Now())
 	ctx, cancel := context.WithCancel(parent)
@@ -654,23 +658,33 @@ func (s *Service) tick(ctx context.Context) {
 	var mints []Mint
 	if s.clients != nil {
 		var demand []Demand
-		preview, _ := Plan(s.ledger, config, s.sets, free, now)
+		// Keep all sets visible in queue.json. Only scheduling skips the failed sets.
+		var eligible []SetRef
+		for _, set := range s.sets {
+			if now.Before(s.authRetry[set]) {
+				continue
+			}
+			delete(s.authRetry, set)
+			eligible = append(eligible, set)
+		}
+		preview, _ := Plan(s.ledger, config, eligible, free, now)
 		s.privateCapacity(config, free, waiting, preview)
 		config, free = s.budget(config, free)
-		mints, demand = Plan(s.ledger, config, s.sets, free, now)
+		mints, demand = Plan(s.ledger, config, eligible, free, now)
 		normal := s.ledger.Used()[Normal]
 		for _, m := range mints {
 			if m.Set.Class == Normal {
 				normal++
 			}
 		}
+		// Only eligible demand competes for the reserve.
 		if !s.lastPass.IsZero() {
 			s.reserve.add(SampleReserve(config, demand, normal), now.Sub(s.lastPass))
 		}
 		s.lastPass = now
 	}
 	for _, m := range mints {
-		s.minting[m.Slot], s.lastMint[m.Slot] = true, now
+		s.minting[m.Slot] = true
 	}
 	s.saveLocked()
 	s.mu.Unlock()
@@ -707,25 +721,29 @@ func sortedKeys(m map[int]string) []int {
 	return keys
 }
 
-// Record only the rejected run, not other runs waiting for this same set.
-func (s *Service) recordDecision(set string, policy Trust, runs []int64, err error) {
+// A repository decision covers sibling sets too. A workflow decision names one
+// run, and means the repository check passed.
+func (s *Service) recordDecision(set SetRef, policy Trust, runs []int64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !policy.equal(s.config.Trust) || !slices.Equal(runs, waitingRuns(s.ledger, set)) {
+	if !policy.equal(s.config.Trust) || !slices.Equal(runs, waitingRuns(s.ledger, set.Name)) {
 		return
 	}
 	var denial *trustDenial
 	if err != nil && !errors.As(err, &denial) {
 		return
 	}
-	for _, job := range s.ledger.Waiting(set) {
-		if denial == nil {
-			job.Denied = ""
-		} else if denial.run == 0 || job.Run == denial.run {
+	for _, job := range s.ledger.Jobs {
+		if job.Repo != set.Repo || job.Running || job.Requeued != nil {
+			continue
+		}
+		switch {
+		case denial != nil && denial.run == 0:
+			job.Denied = "repository"
+		case job.Set == set.Name && denial != nil && job.Run == denial.run:
 			job.Denied = "workflow"
-			if denial.run == 0 {
-				job.Denied = "repository"
-			}
+		case job.Denied == "repository" || (job.Set == set.Name && denial == nil):
+			job.Denied = ""
 		}
 	}
 }
@@ -733,29 +751,47 @@ func (s *Service) recordDecision(set string, policy Trust, runs []int64, err err
 // mint: a runner of the set for the slot (its JIT config), recorded, then answered.
 func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 	s.mu.Lock()
+	// An earlier slot in this pass may have paused the set or its repository.
+	_, failed := s.authRetry[m.Set]
 	sets, id := s.clients[m.Set.Repo], s.setIDs[m.Set.Name]
 	policy := s.config.Trust
 	runs := waitingRuns(s.ledger, m.Set.Name)
-	now := s.Now()
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.minting, m.Slot)
 		s.mu.Unlock()
 	}()
-	if sets == nil {
+	if sets == nil || failed {
 		return
 	}
 	if s.Authorize != nil {
 		check, done := context.WithTimeout(ctx, callTimeout)
 		err := s.Authorize(check, policy, m.Set.Repo, runs)
 		done()
-		s.recordDecision(m.Set.Name, policy, runs, err)
+		s.recordDecision(m.Set, policy, runs, err)
 		if err != nil {
+			// A repository denial or an API timeout could repeat for each class,
+			// blocking the whole pass. A rejected workflow affects only its own set.
+			var denial *trustDenial
+			repoWide := errors.Is(err, context.DeadlineExceeded) ||
+				(errors.As(err, &denial) && denial.run == 0)
+			s.mu.Lock()
+			retry := s.Now().Add(mintInterval)
+			for _, set := range s.sets {
+				if set == m.Set || (repoWide && set.Repo == m.Set.Repo) {
+					s.authRetry[set] = retry
+				}
+			}
+			s.mu.Unlock()
 			s.Log.Warn("runner denied", "repo", m.Set.Repo, "runs", runs, "err", err)
 			return
 		}
 	}
+	s.mu.Lock()
+	now := s.Now()
+	s.lastMint[m.Slot] = now
+	s.mu.Unlock()
 	name := fmt.Sprintf("%s-%d-%d", prefix, m.Slot, now.Unix())
 	call, cancel := context.WithTimeout(ctx, callTimeout)
 	config, runnerID, err := sets.JIT(call, id, name)
