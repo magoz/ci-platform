@@ -120,7 +120,8 @@ const served = boxQueue({
       gateRun: 48_150_000_000,
       dispatchedAt: 1_796_763_867_000,
       repo: 'acme/catalog',
-      entry: 'catalog-861-mxf6abcd'
+      entry: 'catalog-861-mxf6abcd',
+      pool: 'listener'
     }),
     merge(854, {
       state: 'gating',

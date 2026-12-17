@@ -213,17 +213,15 @@ describe('boxQueue', () => {
   })
 
   it('shows a gate run never admitted unseen, then stalled 10 min after its dispatch', () => {
-    const gating = (dispatchedAt: number) => [
-      merge(860, { state: 'gating', gateRun: 48_600_000_000, dispatchedAt })
-    ]
-
-    const state = (dispatchedAt: number) =>
-      queue({}, gating(dispatchedAt)).items.find(
-        item => item.kind === 'run' && item.id === 48_600_000_000
-      )?.state
+    const state = (dispatchedAt: number, pool: Partial<QueueMergeView> = { pool: 'listener' }) =>
+      queue({}, [
+        merge(860, { state: 'gating', gateRun: 48_600_000_000, dispatchedAt, ...pool })
+      ]).items.find(item => item.kind === 'run' && item.id === 48_600_000_000)?.state
 
     expect(state(at * 1000 - stallAfter + 1000)).toBe('unseen')
     expect(state(at * 1000 - stallAfter)).toBe('stalled')
+    // Its machine jobs not read yet, or all on GitHub's runners (no pool): unseen however long.
+    expect(state(at * 1000 - 3 * stallAfter, {})).toBe('unseen')
   })
 
   it('drops a gate run admitted once and no longer listed: it ended', () => {
@@ -289,6 +287,7 @@ describe('unlistedGates', () => {
       state: 'gating',
       gateRun: 48_700_000_000,
       dispatchedAt: now - stallAfter - 5000,
+      pool: 'listener',
       ...overrides
     })
 
@@ -308,6 +307,14 @@ describe('unlistedGates', () => {
     for (const listener of [listening(), listening(at - 120)]) {
       expect(stalledBy(listener, old({ pool: 'minter' }))).toEqual([
         { state: 'stalled', cause: { by: 'unserved' } }
+      ])
+    }
+  })
+
+  it('never stalls a gate run whose machine jobs it has not read (all hosted, or none yet)', () => {
+    for (const listener of [listening(), listening(at - 120)]) {
+      expect(stalledBy(listener, old({ pool: undefined }))).toEqual([
+        { state: 'unseen', cause: expect.anything() }
       ])
     }
   })

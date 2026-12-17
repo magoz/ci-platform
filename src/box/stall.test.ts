@@ -76,7 +76,11 @@ describe('the stall watch', () => {
         const started = yield* gates.nextStarted
 
         yield* started.journal.stage('gate')
-        yield* started.journal.record({ dispatchedAt, gateRun: 48_379_123_023 })
+        yield* started.journal.record({
+          dispatchedAt,
+          gateRun: 48_379_123_023,
+          gatePool: 'listener'
+        })
 
         // Five minutes on, its queue leaving it out: not seen yet, nothing said.
         yield* TestClock.adjust(Duration.minutes(5))
@@ -97,7 +101,7 @@ describe('the stall watch', () => {
         expect(lines.at(-1)).toContain(
           `gate run 48379123023 STALLED: not admitted 11 min after its dispatch`
         )
-        expect(lines.at(-1)).toContain('the listener runs but was never offered its jobs')
+        expect(lines.at(-1)).toContain('GitHub never handed its jobs to the scale sets')
         expect(lines.at(-1)).toContain(`merge-queue cancel ${entry.id} and queue it again`)
 
         const history = (yield* queues.state).entries.get(entry.id)?.history ?? []
@@ -122,6 +126,30 @@ describe('the stall watch', () => {
           2
         )
       })
+  )
+
+  it.effect('never says a gate run whose jobs are all on GitHub’s runners stalled', () =>
+    Effect.gen(function* () {
+      const dispatchedAt = 1_796_800_000_000
+
+      yield* TestClock.setTime(dispatchedAt)
+
+      const listener = yield* Ref.make(listening(dispatchedAt / 1000 + 30))
+      const { gates, context, queues } = yield* start(listener, yield* Effect.scope)
+      const said = yield* Ref.make<ReadonlySet<string>>(new Set())
+      const check = checkStalls(said).pipe(Effect.provide(context))
+      const entry = yield* queues.enqueue(request, 'normal')
+      const started = yield* gates.nextStarted
+
+      // Its jobs read, none a machine job: no pool recorded.
+      yield* started.journal.stage('gate')
+      yield* started.journal.record({ dispatchedAt, gateRun: 48_500_000_222 })
+      yield* TestClock.adjust(Duration.minutes(25))
+      yield* Ref.set(listener, listening(dispatchedAt / 1000 + 1500))
+
+      expect(yield* check).toEqual([])
+      expect((yield* queues.log(entry.id)).some(line => line.includes('STALLED'))).toBe(false)
+    })
   )
 
   it.effect('says a stall the listener causes (stopped) as such: no cancel, its journal', () =>

@@ -47,9 +47,8 @@ export const stallLine = (run: number, entry: string, minutes: number, cause: St
       ].join(' ')
     case 'unassigned':
       return [
-        `${lead}: the listener runs but was never offered its jobs (not queued on GitHub, or`,
-        'asking for labels no scale set serves): check the run on GitHub, then merge-queue cancel',
-        `${entry} and queue it again`
+        `${lead}: the listener runs but GitHub never handed its jobs to the scale sets they ask`,
+        `for: check the run on GitHub, then merge-queue cancel ${entry} and queue it again`
       ].join(' ')
   }
 }

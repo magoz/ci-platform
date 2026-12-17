@@ -33,9 +33,9 @@ export const stallAfter = 10 * 60_000
 /**
  * Why a gate run stalls: the listener is not running (its queue.json stale), it left the run's
  * repository out (`repo`, `why`: its sets cannot be made), it runs and has not been offered the
- * run's jobs (`unassigned`: GitHub has not queued them, or they ask for labels nothing here
- * serves), or the run's jobs ask for the retired minter's labels (`unserved`: nothing will serve
- * them; the repository's workflows must ask for its scale sets).
+ * run's jobs, which ask for its sets (`unassigned`: GitHub has not handed them to its scale sets),
+ * or the run's jobs ask for the retired minter's labels (`unserved`: nothing will serve them; the
+ * repository's workflows must ask for its scale sets).
  */
 export type StallCause =
   | { readonly by: 'listener-stopped' }
@@ -48,9 +48,12 @@ const keyOf = (repo: string, id: number) => `${repo}#${id}`
 /**
  * Its gate runs the listener has not listed: each `unseen` (dispatched after its last write, or
  * not offered yet), or `stalled` once `stallAfter` past its dispatch, never admitted, with why
- * (`StallCause`). The listener's runs count only while its queue is fresh (`listenerFresh`): a
- * stopped listener's last queue is no evidence, and its look is then now. A gate run that was
- * admitted (`admittedAt`) and is no longer listed has ended: none.
+ * (`StallCause`). Only a run whose machine jobs the gate has read stalls (its `pool`: the
+ * listener's sets, or the retired minter's labels): one whose jobs are not read yet, or are all on
+ * GitHub's runners, stays `unseen` (a run GitHub never gives jobs is the gate's own `queueCap` to
+ * catch). The listener's runs count only while its queue is fresh (`listenerFresh`): a stopped
+ * listener's last queue is no evidence, and its look is then now. A gate run that was admitted
+ * (`admittedAt`) and is no longer listed has ended: none.
  *
  * It relies on a run's first box wave asking for the box at once: a gate whose first machine job
  * waited on a hosted one longer than `stallAfter` would read as stalled though nothing is wrong
@@ -80,7 +83,11 @@ export const unlistedGates = (input: {
     // Admitted once, and no longer listed: it ended (the gate sees that at its next read).
     if (merge.admittedAt !== undefined && dispatchedAt < asOf - unseenLag) return []
 
-    const stalled = merge.admittedAt === undefined && asOf - dispatchedAt >= stallAfter
+    const stalled =
+      merge.pool !== undefined &&
+      merge.admittedAt === undefined &&
+      asOf - dispatchedAt >= stallAfter
+
     const state = stalled ? ('stalled' as const) : ('unseen' as const)
     const leftOut = listenerLeftOut(input.listener, merge.repo, input.now)
 
@@ -119,7 +126,7 @@ export type QueueMergeView = {
   /**
    * Where its gate run's machine jobs ask to run, from their labels (`poolOf`): the listener's
    * sets, or the retired minter's labels (`minter`: nothing serves them); none until the gate read
-   * its jobs (the listener's meanwhile).
+   * a machine job of it (then it never stalls: it may run on GitHub's runners alone).
    */
   readonly pool?: 'listener' | 'minter' | undefined
   /** The class its gate run takes. */
