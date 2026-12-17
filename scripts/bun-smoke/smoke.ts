@@ -62,8 +62,7 @@ export const bunSmoke = (mergeQueue: MergeQueueInvocation, version: string) =>
         `${home}/config.json`,
         JSON.stringify({
           port,
-          minterDir: `${home}/none`,
-          minterRuntimeDir: `${home}/none`,
+          runnerDir: `${home}/none`,
           tmStatusDir: `${home}/none`
         })
       )

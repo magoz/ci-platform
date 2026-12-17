@@ -1,45 +1,10 @@
-import { createHash } from 'node:crypto'
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from 'effect'
+import { Context, Effect, FileSystem, Layer, Option, Path } from 'effect'
 import type { CiPressure } from '../api/box.ts'
 
 // The box's CI as files on this machine, read-only (moved from Panel's `ci-files` service): the
-// minter's (box `ci-runner/bin/ci-runner-mint`) `config.env` and its runtime folder
-// (`admitted.json`, `skipped.json`, `full-runs`, `api.log`, `backoff`, `etag/<key>.body`,
-// `queue.json`, `queue.checked`), the listener's `queue.json` (its runtime folder), tm.sh's
-// status files (`~/.cache/tm/pr-<N>.json`), a process's command line, and the host's pressure.
-// Only these: never the spool, `github-auth` or any token.
-
-/** The minter's state, as files. */
-export type MinterState = {
-  /** `config.env`'s text (`CI_REPOS`, `CI_SLOTS`, the caps and labels). */
-  readonly config: string
-  /** `admitted.json`: the runs admitted, `[{ repo, id }]`. */
-  readonly admitted: string
-  /** `skipped.json`: the runs skipped until they complete, the same shape. */
-  readonly skipped: string
-  /** `full-runs`: the full runs it admits now (the memory guard holds it at one). */
-  readonly fullRuns: string | undefined
-  /** When it last looked at GitHub, epoch ms (`api.log`'s last `poll`). */
-  readonly polledAt: number | undefined
-  /** Until when it holds off GitHub after a rate limit, epoch ms (`backoff`). */
-  readonly backoffUntil: number | undefined
-}
-
-/**
- * The box queue files' texts: the minter's (`queue.json`, `queue.checked`), the listener's, and the
- * box's `config.env` (whether the minter has slots of its own).
- */
-export type MinterQueueTexts = {
-  /** `config.env` (`CI_SLOTS`, `CI_LISTENER_SLOTS`); none where it is not. */
-  readonly config?: Option.Option<string> | undefined
-  readonly queue: Option.Option<string>
-  readonly checked: Option.Option<string>
-  /** The scale-set listener's `queue.json` (version 2), none where it does not run. */
-  readonly listener: Option.Option<string>
-}
-
-/** The minter's last answer to an API path, and the ETag GitHub sent with it. */
-export type KeptAnswer = { readonly body: Schema.Json; readonly etag: string | undefined }
+// runner's `config.env` (its install folder), the listener's `queue.json` (its runtime folder),
+// tm.sh's status files (`~/.cache/tm/pr-<N>.json`), a process's command line, and the host's
+// pressure. Only these: never the spool or any token.
 
 /** The host's pressure and swap, each absent when unreadable. */
 export type HostReading = {
@@ -49,17 +14,12 @@ export type HostReading = {
 }
 
 export type BoxFilesOperations = {
-  /** The minter's state; none where it does not run (no config or admission state). */
-  readonly minter: Effect.Effect<Option.Option<MinterState>>
-  /** The minter's kept GitHub answer to an API path, as it asked it; none when it never did. */
-  readonly answer: (path: string) => Effect.Effect<Option.Option<KeptAnswer>>
+  /** The runner's `config.env`; none where no runner is installed. */
+  readonly config: Effect.Effect<Option.Option<string>>
+  /** The listener's `queue.json` (version 2); none where it never ran. */
+  readonly listener: Effect.Effect<Option.Option<string>>
   /** tm.sh's status files' texts; none without its folder. */
   readonly gateStatuses: Effect.Effect<Option.Option<ReadonlyArray<string>>>
-  /**
-   * The minter's box queue (`queue.json`, written each poll) and its heartbeat (`queue.checked`,
-   * each pass): their texts, each none when absent.
-   */
-  readonly queue: Effect.Effect<MinterQueueTexts>
   /** A process's command line, arguments space-joined; none when it is gone. */
   readonly command: (pid: number) => Effect.Effect<Option.Option<string>>
   readonly host: Effect.Effect<HostReading>
@@ -71,10 +31,8 @@ export class BoxFiles extends Context.Service<BoxFiles, BoxFilesOperations>()(
 
 /** Where the files are: each a setting of the service's config. */
 export type BoxPaths = {
-  /** The minter's install (`config.env`): `/opt/ci-runner`. */
-  readonly minterDir: string
-  /** The minter's runtime folder: `$XDG_RUNTIME_DIR/ci-runner`. */
-  readonly minterRuntimeDir: string
+  /** The runner's install (`config.env`): `/opt/ci-runner`. */
+  readonly runnerDir: string
   /** The scale-set listener's runtime folder: `$XDG_RUNTIME_DIR/box-listener`. */
   readonly listenerRuntimeDir: string
   /**
@@ -85,28 +43,6 @@ export type BoxPaths = {
   /** `/proc`. */
   readonly proc: string
 }
-
-/** `api.log`'s lines are `<unix s> <status> <kind>`; a poll writes `<unix s> poll poll`. */
-export const lastPoll = (log: string) => {
-  const polls = log.split('\n').flatMap(line => {
-    const seconds = /^(\d+) poll poll$/u.exec(line.trim())?.[1]
-
-    return seconds === undefined ? [] : [Number(seconds) * 1000]
-  })
-
-  return polls.at(-1)
-}
-
-/** `backoff`: `<until, unix s> <delay s>`; its end in epoch ms. */
-export const backoffEnd = (text: string) => {
-  const until = Number(text.trim().split(/\s+/u)[0])
-
-  return Number.isFinite(until) && until > 0 ? until * 1000 : undefined
-}
-
-/** The minter's cache key for an API path: its SHA-256, the first 32 hex digits. */
-export const answerKey = (apiPath: string) =>
-  createHash('sha256').update(apiPath).digest('hex').slice(0, 32)
 
 const pressureWindow = (line: string | undefined): CiPressure | undefined => {
   if (line === undefined) return undefined
@@ -138,17 +74,8 @@ export const parseSwap = (text: string) => {
     : undefined
 }
 
-/** The ETag read before a body and after it, when both reads agree: else none (it changed). */
-export const steadyEtag = (before: Option.Option<string>, after: Option.Option<string>) =>
-  Option.filter(before, value => Option.contains(after, value))
-
 /** Status files are `pr-<N>.json`; tm.sh writes a temporary name first, then renames. */
 const isStatusFile = (name: string) => /^pr-\d+\.json$/u.test(name)
-
-/** The end of `api.log` read for its last poll (a poll writes ~25 lines of ~25 bytes). */
-const logTail = 16 * 1024
-
-const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 
 /** The files at `paths`, read with the platform's file system; any failure reads as absent. */
 export const makeBoxFiles = (paths: BoxPaths) =>
@@ -161,63 +88,6 @@ export const makeBoxFiles = (paths: BoxPaths) =>
         Effect.asSome,
         Effect.orElseSucceed(() => Option.none<string>())
       )
-
-    const tail = (file: string, size: number) =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const handle = yield* fs.open(file, { flag: 'r' })
-          const length = Number((yield* handle.stat).size)
-          const start = Math.max(0, length - size)
-          const read = yield* handle.readAlloc(length - start, { position: BigInt(start) })
-
-          return Option.map(read, bytes => new TextDecoder().decode(bytes))
-        })
-      ).pipe(Effect.orElseSucceed(() => Option.none<string>()))
-
-    const runtime = (name: string) => path.join(paths.minterRuntimeDir, name)
-
-    const minter = Effect.gen(function* () {
-      const config = yield* text(path.join(paths.minterDir, 'config.env'))
-      const admitted = yield* text(runtime('admitted.json'))
-
-      // Without its config or its state it does not run here.
-      if (Option.isNone(config) || Option.isNone(admitted)) return Option.none<MinterState>()
-
-      const log = yield* tail(runtime('api.log'), logTail)
-      const backoff = yield* text(runtime('backoff'))
-
-      return Option.some<MinterState>({
-        config: config.value,
-        admitted: admitted.value,
-        skipped: Option.getOrElse(yield* text(runtime('skipped.json')), () => '[]'),
-        fullRuns: Option.getOrUndefined(yield* text(runtime('full-runs'))),
-        polledAt: Option.getOrUndefined(Option.flatMapNullishOr(log, lastPoll)),
-        backoffUntil: Option.getOrUndefined(Option.flatMapNullishOr(backoff, backoffEnd))
-      })
-    })
-
-    const answer = (apiPath: string) =>
-      Effect.gen(function* () {
-        const file = path.join(paths.minterRuntimeDir, 'etag', answerKey(apiPath))
-
-        const etagNow = text(`${file}.etag`).pipe(
-          Effect.map(found =>
-            Option.map(found, value => value.trim()).pipe(Option.filter(value => value !== ''))
-          )
-        )
-
-        // The minter replaces the body, then the ETag (each renamed in): the ETag read on both
-        // sides of the body, the same both times, is the body's; else the body goes unseeded.
-        const before = yield* etagNow
-        const body = Option.flatMap(yield* text(`${file}.body`), decodeJson)
-        const after = yield* etagNow
-
-        if (Option.isNone(body)) return Option.none<KeptAnswer>()
-
-        const etag = steadyEtag(before, after)
-
-        return Option.some<KeptAnswer>({ body: body.value, etag: Option.getOrUndefined(etag) })
-      })
 
     const gateStatuses = Effect.gen(function* () {
       const folder = paths.tmStatusDir
@@ -258,16 +128,13 @@ export const makeBoxFiles = (paths: BoxPaths) =>
       } satisfies HostReading
     })
 
-    const queue = Effect.gen(function* () {
-      return {
-        queue: yield* text(runtime('queue.json')),
-        checked: yield* text(runtime('queue.checked')),
-        listener: yield* text(path.join(paths.listenerRuntimeDir, 'queue.json')),
-        config: yield* text(path.join(paths.minterDir, 'config.env'))
-      } satisfies MinterQueueTexts
-    })
-
-    const operations: BoxFilesOperations = { minter, answer, gateStatuses, queue, command, host }
+    const operations: BoxFilesOperations = {
+      config: text(path.join(paths.runnerDir, 'config.env')),
+      listener: text(path.join(paths.listenerRuntimeDir, 'queue.json')),
+      gateStatuses,
+      command,
+      host
+    }
 
     return operations
   })

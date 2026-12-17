@@ -1,7 +1,6 @@
 import { Clock, Console, Duration, Effect, FileSystem, Option, Schema } from 'effect'
-import type { Types } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
-import type { MergeBody, MoveTo, UrgentBody } from '../api/merges.ts'
+import type { MergeBody, MoveTo } from '../api/merges.ts'
 import { resolveRepo } from '../api/repo.ts'
 import { Status } from '../api/status.ts'
 import type { StatusEntry } from '../api/status.ts'
@@ -14,7 +13,6 @@ import { MergeQueueClient, ServiceUnreachable, mergeQueueClientLayer } from './c
 import {
   exitCodeOf,
   formatEntry,
-  formatHints,
   formatParity,
   formatStatus,
   isSettled,
@@ -352,52 +350,6 @@ export const parityCommand = Command.make('parity', { id: Argument.String('id') 
   )
 ).pipe(Command.withDescription("A dry merge compared with tm.sh's gate of the same PR"))
 
-/**
- * `merge-queue box urgent <repo> <run> [--hours N] [--clear]`: hints a run urgent to the box's
- * minter (the owner, an orchestrator): it goes ahead of every gate there, until the hint expires
- * (`--hours`, 6 by default) or is cleared. An urgent merge's own gate run is hinted already. Exit
- * 1 when the hints file could not be written (the minter does not see the hint), 2 refused (no
- * such run, or one already finished).
- */
-export const urgentCommand = Command.make(
-  'urgent',
-  {
-    repo: Argument.String('repo'),
-    run: Argument.Int('run'),
-    hours: Flag.Finite('hours').pipe(
-      Flag.withDescription('How long the hint stands (0.1 to 24; default 6)'),
-      Flag.optional
-    ),
-    clear: Flag.Boolean('clear').pipe(
-      Flag.withDefault(false),
-      Flag.withDescription('Drop the hint given by hand for that run')
-    )
-  },
-  ({ repo, run, hours, clear }) =>
-    withClient(
-      Effect.gen(function* () {
-        const body: Types.Mutable<UrgentBody> = { repo, run }
-
-        if (clear) body.clear = true
-
-        if (Option.isSome(hours)) body.hours = hours.value
-
-        const answer = yield* MergeQueueClient.use(client => client.urgent(body))
-
-        for (const line of formatHints(answer)) yield* Console.log(line)
-
-        // The minter sees nothing the file does not hold: not done.
-        yield* exitWith(answer.written ? 0 : 1)
-      })
-    )
-).pipe(Command.withDescription("Hint a run urgent to the box's minter (or --clear the hint)"))
-
-/** `merge-queue box`: the box's one queue, as `merge-queue` hints it. */
-export const boxCommand = Command.make('box').pipe(
-  Command.withDescription("The box's queue: hints to its minter"),
-  Command.withSubcommands([urgentCommand])
-)
-
 /** Every command that talks to the service. */
 export const clientCommands = [
   mergeCommand,
@@ -406,6 +358,5 @@ export const clientCommands = [
   logCommand,
   statusCommand,
   queueCommand,
-  parityCommand,
-  boxCommand
+  parityCommand
 ] as const

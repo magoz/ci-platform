@@ -1,13 +1,6 @@
 import { Effect, Layer, Option, Ref } from 'effect'
-import type { Schema } from 'effect'
 import { BoxFiles } from '../files.ts'
-import type {
-  BoxFilesOperations,
-  HostReading,
-  KeptAnswer,
-  MinterQueueTexts,
-  MinterState
-} from '../files.ts'
+import type { BoxFilesOperations, HostReading } from '../files.ts'
 
 /** A quiet host: no pressure, 8 GiB of swap, none used. */
 export const quietHost: HostReading = {
@@ -25,52 +18,32 @@ const withEntry = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V | undefined) =
   return next
 }
 
-/** The box's files in memory: no minter, no answers, no tm.sh folder until set; a quiet host. */
+/**
+ * The box's files in memory: no config.env, no listener queue, no tm.sh folder until set; a quiet
+ * host.
+ */
 export const fakeBoxFiles = Effect.gen(function* () {
-  const minter = yield* Ref.make<MinterState | undefined>(undefined)
-  const answers = yield* Ref.make<ReadonlyMap<string, KeptAnswer>>(new Map())
+  const config = yield* Ref.make<string | undefined>(undefined)
+  const listener = yield* Ref.make<string | undefined>(undefined)
   const statuses = yield* Ref.make<ReadonlyArray<string> | undefined>(undefined)
   const commands = yield* Ref.make<ReadonlyMap<number, string>>(new Map())
 
-  const queue = yield* Ref.make<MinterQueueTexts>({
-    queue: Option.none(),
-    checked: Option.none(),
-    listener: Option.none()
-  })
-
   const operations: BoxFilesOperations = {
-    minter: Effect.map(Ref.get(minter), Option.fromUndefinedOr),
-    answer: path => Effect.map(Ref.get(answers), map => Option.fromUndefinedOr(map.get(path))),
+    config: Effect.map(Ref.get(config), Option.fromUndefinedOr),
+    listener: Effect.map(Ref.get(listener), Option.fromUndefinedOr),
     gateStatuses: Effect.map(Ref.get(statuses), Option.fromUndefinedOr),
-    queue: Ref.get(queue),
     command: pid => Effect.map(Ref.get(commands), map => Option.fromUndefinedOr(map.get(pid))),
     host: Effect.succeed(quietHost)
   }
 
   return {
     layer: Layer.succeed(BoxFiles)(operations),
-    /** The minter's state (none: no minter here). */
-    setMinter: (state: MinterState | undefined) => Ref.set(minter, state),
-    /** The minter's kept answer to an API path (none: it never asked it), with its ETag. */
-    setAnswer: (path: string, body: Schema.Json | undefined, etag?: string) =>
-      Ref.update(answers, map =>
-        withEntry(map, path, body === undefined ? undefined : { body, etag })
-      ),
+    /** The runner's config.env (none: no runner here). */
+    setConfig: (text: string | undefined) => Ref.set(config, text),
+    /** The listener's queue.json (none: never written). */
+    setListener: (text: string | undefined) => Ref.set(listener, text),
     /** tm.sh's status files (none: no folder). */
     setGateStatuses: (texts: ReadonlyArray<string> | undefined) => Ref.set(statuses, texts),
-    /** The minter's queue.json and queue.checked, the listener's queue.json (none: not written). */
-    setQueue: (texts: {
-      readonly queue?: string
-      readonly checked?: string
-      readonly listener?: string
-      readonly config?: string
-    }) =>
-      Ref.set(queue, {
-        queue: Option.fromUndefinedOr(texts.queue),
-        checked: Option.fromUndefinedOr(texts.checked),
-        listener: Option.fromUndefinedOr(texts.listener),
-        config: Option.fromUndefinedOr(texts.config)
-      }),
     /** A running process's command line (none: gone). */
     setCommand: (pid: number, command: string | undefined) =>
       Ref.update(commands, map => withEntry(map, pid, command))

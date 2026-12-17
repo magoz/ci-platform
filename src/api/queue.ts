@@ -3,54 +3,45 @@ import { EntryEvent } from '../queue/entry.ts'
 import { CiClass, CiEvent, CiJob, WorkflowStage } from './box.ts'
 
 /**
- * The one box queue as `GET /api/status` serves it (`queue`): the minter orders it (box
- * `ci-runner/bin/ci-runner-mint`, its `queue.json`), `merge-queue` shows it, its own merges not yet
- * dispatched placed where their class puts them. Optional fields are left out when unknown, never
- * null.
+ * The one box queue as `GET /api/status` serves it (`queue`): the listener's runs (its
+ * `queue.json`), admitted then waiting in its order, `merge-queue`'s gate runs it has not listed
+ * yet and its merges not yet dispatched placed where their class puts them. Optional fields are
+ * left out when unknown, never null.
  */
 
 /**
- * A priority class: `urgent` (a hint), `release` (a gate, a push to main), `other`; or a class the
- * minter adds later, passed on as it names it (a client shows it as given, ranked by `order`).
+ * A priority class: `urgent` (a merge in `merge-queue`'s urgent lane), `release` (a gate run),
+ * `other` (the rest); shown as given.
  */
 export const QueueClass = Schema.String
 
 export type QueueClass = typeof QueueClass.Type
 
 /**
- * Where a run is: holding the box (`admitted`), waiting for it in the minter's order (`waiting`),
- * skipped until it completes (its jobs took no runner: `skipped`), a gate run `merge-queue`
- * dispatched that the minter has not listed yet (`unseen`), or one its polls have left out for
- * ten minutes and more while it polls, never admitted (`stalled`: GitHub's lists omit it, or the
- * minter cannot read it; `merge-queue log <id>` says what to do).
+ * Where a run is: holding the box (`admitted`: a job of it has a runner), waiting for a runner in
+ * the listener's order (`waiting`), a gate run `merge-queue` dispatched that the listener has not
+ * listed yet (`unseen`), or one still not admitted ten minutes after its dispatch (`stalled`;
+ * `merge-queue log <id>` says why and what to do).
  */
-export const QueueRunState = Schema.Literals([
-  'admitted',
-  'waiting',
-  'skipped',
-  'unseen',
-  'stalled'
-])
+export const QueueRunState = Schema.Literals(['admitted', 'waiting', 'unseen', 'stalled'])
 
 export type QueueRunState = typeof QueueRunState.Type
 
-/** A run of one of the minter's repositories. */
+/** A run on the box, or a gate run on its way there. */
 export const QueueRun = Schema.Struct({
   kind: Schema.Literal('run'),
   /**
-   * Its place in the queue, from 1 (the admitted first), across both lanes: the minter admits full
-   * and light runs each up to its own cap, so a light run may go before a full one ahead of it.
+   * Its place in the queue, from 1 (the admitted first), across both lanes: the listener budgets
+   * each class on its own, so a light run may go before a full one ahead of it.
    */
   position: Schema.Int,
   state: QueueRunState,
   repo: Schema.String,
   id: Schema.Number,
   url: Schema.String,
-  /** The minter's lane: full runs and light ones are admitted each up to their own cap. */
+  /** Light when every job of it on the box is a light one, else full. */
   lane: CiClass,
   class: QueueClass,
-  /** Why its class is not its own: `aged` (waited past the age limit), `hinted` (urgent). */
-  reason: Schema.optionalKey(Schema.String),
   event: CiEvent,
   branch: Schema.String,
   /** Its pull request: a pull request's run, or the merge gate's (`gate/pr-<N>`). */
@@ -124,22 +115,9 @@ export const QueueItem = Schema.Union([QueueRun, QueueMerge])
 export type QueueItem = typeof QueueItem.Type
 
 /**
- * The minter as its heartbeat (`queue.checked`, each pass, about every second) shows it: `polling`
- * (fresh, a slot waits: the queue is at most a poll old), `busy` (fresh, no slot waiting: every
- * slot busy, or draining; no poll runs, the queue as of `asOf`), `no-slots` (fresh, and every slot
- * is the listener's: box step 4d's split; it admits nothing, its queue is empty), `stopped` (no
- * heartbeat for 2 min: a pass can take longer than a poll's calls, so a shorter wait would cry
- * wolf).
- */
-export const MinterState = Schema.Literals(['polling', 'busy', 'no-slots', 'stopped'])
-
-export type MinterState = typeof MinterState.Type
-
-/**
- * The box's scale-set listener, where it runs (box `ci-runner.md`, § The listener: web's runs from
- * `BOX_POOL=listener`): `running` while its queue.json is fresh (written within a minute; it writes
- * at least every 10 s), else `stopped` (its runs no longer shown: their gates go `unseen`, then
- * `stalled`); `at`, its queue's last write, epoch ms. Until each run says its pool.
+ * The box's scale-set listener: `running` while its queue.json is fresh (written within a minute;
+ * it writes at least every 10 s), else `stopped` (its runs no longer shown: their gates go
+ * `unseen`, then `stalled`); `at`, its queue's last write, epoch ms.
  */
 export const ListenerStatus = Schema.Struct({
   state: Schema.Literals(['running', 'stopped']),
@@ -157,17 +135,9 @@ export const ListenerStatus = Schema.Struct({
 export type ListenerStatus = typeof ListenerStatus.Type
 
 export const BoxQueue = Schema.Struct({
-  /** The minter's last poll (`queue.json`'s `at`), epoch ms: the queue as of then. */
-  asOf: Schema.optionalKey(Schema.Number),
-  minter: MinterState,
   /** The listener, where one runs (its queue.json there at all); absent elsewhere. */
   listener: Schema.optionalKey(ListenerStatus),
-  /** The heartbeat's time, epoch ms, and the slots waiting then. */
-  checkedAt: Schema.optionalKey(Schema.Number),
-  waitingSlots: Schema.optionalKey(Schema.Int),
-  /** The classes in the order the minter ranks them; empty: the oldest first (no classes). */
-  order: Schema.Array(QueueClass),
-  /** Admitted, then waiting (merges placed among them), unseen, then skipped. */
+  /** Admitted, then waiting (unseen gate runs and merges placed among them). */
   items: Schema.Array(QueueItem)
 })
 

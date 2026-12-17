@@ -202,6 +202,10 @@ grep -Fxq 'OnUnitActiveSec=30s' "$DIR/units/operator/ci-runner-mirror.timer" ||
   fail 'the mirrors refresh every 30 s'
 grep -Fxq 'LogLevelMax=notice' "$DIR/units/operator/ci-runner-mirror.service" ||
   fail "the mirror's start and finish lines twice a minute stay out of the journal"
+grep -Fxq 'SyslogLevel=warning' "$DIR/units/operator/ci-runner-mirror.service" ||
+  fail "git's own error text reaches the journal as a warning"
+grep -Fq 'systemctl --user is-failed --quiet ci-runner-mirror.service' "$DIR/install.sh" ||
+  fail 'install.sh check flags a failed mirror run'
 grep -Fxq 'OnCalendar=daily' "$DIR/units/operator/ci-runner-tools.timer" &&
   grep -Fxq 'Persistent=true' "$DIR/units/operator/ci-runner-tools.timer" ||
   fail 'the tools prewarm daily, a missed day caught up'

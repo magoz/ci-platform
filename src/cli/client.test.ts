@@ -23,7 +23,6 @@ import {
 } from './client.ts'
 import { waitFor } from './client-commands.ts'
 import { exitCodeOf, formatStatus } from './format.ts'
-import { fakeBoxHintsLayer } from '../box/testing/fake-hints.ts'
 import { fakeGitHub } from '../github/testing/fake-github.ts'
 
 const repos = [RepoName.make('acme/web')]
@@ -67,15 +66,9 @@ const service = (given: Effect.Effect<Redacted.Redacted<string>, ServiceUnreacha
         summary: () => Effect.succeedNone,
         latest: () => Effect.succeedNone,
         tmEntries: Effect.succeed([]),
-        minterQueue: Effect.succeed({
-          file: Option.none(),
-          heartbeat: Option.none(),
-          listener: Option.none(),
-          minterSlots: Option.none()
-        }),
+        listenerQueue: Effect.succeedNone,
         gateStages: () => Effect.undefined
       }),
-      fakeBoxHintsLayer,
       (yield* fakeGitHub()).layer
     )
 

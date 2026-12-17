@@ -33,7 +33,7 @@ export const runnerLogUnits = [
   'ci-runner-tools'
 ] as const
 
-export const runnerLogsArgs = [
+export const runnerLogsArgs: ReadonlyArray<string> = [
   '--user',
   ...runnerLogUnits.flatMap(unit => ['-u', unit]),
   '-n',

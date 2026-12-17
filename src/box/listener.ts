@@ -2,14 +2,11 @@ import { Option, Schema } from 'effect'
 import type { CiJob } from '../api/box.ts'
 
 /**
- * The box's scale-set listener (box `ci-runner/ci-runner.md`, § The listener): from step 3 it
- * serves web's runs (`BOX_POOL=listener`), the minter the other repositories'. It writes its own
- * queue, `$XDG_RUNTIME_DIR/box-listener/queue.json` (version 2; the minter's is version 1): per
- * class (`gate`, `normal`, `tail`, `light`, one scale set each a repository) the jobs assigned and
- * waiting for a runner, starting (a runner on its way) and running, at least every 10 s (`at`). A
- * run it lists is one the minter never will (its jobs ask for a set's label, which no runner of the
- * minter's carries), so `merge-queue` reads its runs here: admitted once a job of it has a runner,
- * else waiting.
+ * The box's scale-set listener (box `ci-runner/ci-runner.md`, § The listener), which serves every
+ * box run. It writes its queue, `$XDG_RUNTIME_DIR/box-listener/queue.json` (version 2): per class
+ * (`gate`, `normal`, `tail`, `light`, one scale set each a repository) the jobs assigned and
+ * waiting for a runner, starting (a runner on its way) and running, at least every 10 s (`at`).
+ * `merge-queue` reads the box's runs here: admitted once a job of it has a runner, else waiting.
  */
 
 const ListenerJob = Schema.Struct({
@@ -212,8 +209,5 @@ export const listenerRuns = (
   )
 }
 
-/**
- * A listener run's class in the box queue's names (the minter's `CI_PRIORITY`): a gate run is
- * `release`, as the minter calls a gate's; the rest `other`.
- */
+/** A listener run's class in the box queue's names: a gate run is `release`; the rest `other`. */
 export const queueClassOf = (run: ListenerRun) => (run.class === 'gate' ? 'release' : 'other')

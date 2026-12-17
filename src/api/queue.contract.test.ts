@@ -1,15 +1,15 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Option, Schema } from 'effect'
-import { boxQueue, parseMinterQueue } from '../box/queue.ts'
+import { parseListenerQueue } from '../box/listener.ts'
+import { boxQueue } from '../box/queue.ts'
 import type { QueueMergeView } from '../box/queue.ts'
 import { BoxQueue } from './queue.ts'
 import { readStatus, StatusWire } from './testing/panel-wire.ts'
 
 /**
  * The contract of `GET /api/status`'s `queue` (`src/api/testing/queue.contract.json`): what this
- * service serves for the minter's own files (`src/box/testing/minter-queue.*`), the listener's
- * (`src/box/testing/listener-queue.json`) and three merges,
+ * service serves for the listener's queue (`src/box/testing/listener-queue.json`) and six merges,
  * encoded. A client (Panel) decodes the same file with its copy of the schema; a change here that
  * fails this test is a change of the wire, its fixture written again
  * (`MERGE_QUEUE_WRITE_FIXTURE=1`) and its clients told.
@@ -45,19 +45,15 @@ const listenerQueue = JSON.stringify({
 })
 
 const served = boxQueue({
-  ...parseMinterQueue({
-    queue: Option.some(read('../box/testing/minter-queue.json')),
-    checked: Option.some(read('../box/testing/minter-queue.checked')),
-    listener: Option.some(listenerQueue)
-  }),
+  listener: parseListenerQueue(Option.some(listenerQueue)),
   now: 1_796_764_670_000,
   // The gate's admitted run as the box summary read it: its jobs, its workflow and stages; a pull
-  // request's admitted run that completed (the minter's admission not yet let go of it).
+  // request's admitted run that completed (its last job still held a moment).
   runs: [
     {
       repo: 'acme/web',
-      id: 48_162_926_113,
-      url: 'https://github.com/acme/web/actions/runs/48162926113',
+      id: 48_500_000_003,
+      url: 'https://github.com/acme/web/actions/runs/48500000003',
       event: 'pull_request',
       branch: 'fix/issue-851',
       pr: 851,
@@ -71,8 +67,8 @@ const served = boxQueue({
     },
     {
       repo: 'acme/web',
-      id: 48_161_925_457,
-      url: 'https://github.com/acme/web/actions/runs/48161925457',
+      id: 48_500_000_001,
+      url: 'https://github.com/acme/web/actions/runs/48500000001',
       event: 'gate',
       branch: 'gate/pr-813',
       pr: 813,
@@ -96,7 +92,7 @@ const served = boxQueue({
   merges: [
     merge(813, {
       state: 'gating',
-      gateRun: 48_161_925_457,
+      gateRun: 48_500_000_001,
       dispatchedAt: 1_796_764_500_000,
       history: [
         {
@@ -104,7 +100,7 @@ const served = boxQueue({
           what: 'queued (normal) again after failed at gate: run gone (404)'
         },
         { at: 1_796_764_100_000, what: 'its turn: gating' },
-        { at: 1_796_764_500_000, what: 'gate run 48161925457' }
+        { at: 1_796_764_500_000, what: 'gate run 48500000001' }
       ]
     }),
     // What its gate will run: web's verify.yml at main's tip.
@@ -118,7 +114,7 @@ const served = boxQueue({
       class: 'urgent',
       history: [{ at: 1_796_764_000_857, what: 'queued (urgent)' }]
     }),
-    // A gate run the polling minter has left out 13 min after its dispatch, never admitted.
+    // A gate run the listener has not been offered 13 min after its dispatch, never admitted.
     merge(861, {
       state: 'gating',
       gateRun: 48_150_000_000,
@@ -160,7 +156,7 @@ describe('the queue contract', () => {
       expect(JSON.parse(text)).toEqual(JSON.parse(readFileSync(contractPath, 'utf8')))
       // A run carries GitHub's word on it: a completed one its conclusion.
       expect(
-        queue.items.find(item => item.kind === 'run' && item.id === 48_162_926_113)
+        queue.items.find(item => item.kind === 'run' && item.id === 48_500_000_003)
       ).toMatchObject({ status: 'completed', conclusion: 'success' })
       expect(yield* Schema.decodeUnknownEffect(json)(text)).toEqual(queue)
 
@@ -180,8 +176,8 @@ describe('the queue contract', () => {
       // Its lenient extras read, not dropped as absent: a run's status and conclusion, a gate
       // run's workflow, stages and history, a merge's stages and history.
       const items = panel.queue?.items ?? []
-      const gate = items.find(item => item.kind === 'run' && item.id === 48_161_925_457)
-      const done = items.find(item => item.kind === 'run' && item.id === 48_162_926_113)
+      const gate = items.find(item => item.kind === 'run' && item.id === 48_500_000_001)
+      const done = items.find(item => item.kind === 'run' && item.id === 48_500_000_003)
       const next = items.find(item => item.kind === 'merge' && item.pr === 850)
       const urgent = items.find(item => item.kind === 'merge' && item.pr === 857)
       const stuck = items.find(item => item.kind === 'run' && item.id === 48_150_000_000)
@@ -200,8 +196,7 @@ describe('the queue contract', () => {
       expect(urgent?.history).toEqual([{ at: 1_796_764_000_857, what: 'queued (urgent)' }])
       // A stalled gate run reaches Panel, its state as the service says it.
       expect(stuck).toMatchObject({ state: 'stalled', entry: 'catalog-861-mxf6abcd' })
-      // The listener's state, the repositories it left out, and its runs (admitted and waiting)
-      // among the minter's.
+      // The listener's state, the repositories it left out, and its runs (admitted and waiting).
       expect(JSON.parse(text).listener).toEqual({
         state: 'running',
         at: 1_796_764_660_000,
@@ -225,15 +220,12 @@ describe('the queue contract', () => {
     })
   )
 
-  it.effect('a minter with no slots and the listener’s budgets: Panel still reads them', () =>
+  it.effect('the listener’s budgets, no minter caps: Panel reads them', () =>
     Effect.gen(function* () {
       const queue = Option.getOrThrow(served)
 
       const box = {
         slots: { used: 7, cap: 16 },
-        full: { used: 0, cap: 1 },
-        light: { used: 0, cap: 1 },
-        minterSlots: 0,
         listener: {
           heavy: { used: 5, cap: 11 },
           reserve: 6,
@@ -248,20 +240,14 @@ describe('the queue contract', () => {
           updatedAt: 0,
           queues: [],
           box: { box },
-          queue: { ...JSON.parse(yield* Schema.encodeEffect(json)(queue)), minter: 'no-slots' }
+          queue: JSON.parse(yield* Schema.encodeEffect(json)(queue))
         })
       )
 
-      // The new state is a string Panel puts into its own words; the listener's budgets it reads
-      // (lenient there: not dropped as absent), `minterSlots` it leaves out.
-      expect(panel.queue?.minter).toBe('no-slots')
+      // No minter state or caps: Panel reads the rest (the budgets lenient there, not dropped).
+      expect(panel.queue?.minter).toBeUndefined()
       expect(panel.unreadable).toBe(0)
-      expect(panel.box?.box).toEqual({
-        slots: box.slots,
-        full: box.full,
-        light: box.light,
-        listener: box.listener
-      })
+      expect(panel.box?.box).toEqual(box)
     })
   )
 })

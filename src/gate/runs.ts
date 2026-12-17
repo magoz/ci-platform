@@ -187,9 +187,9 @@ export const cancelConfirmed = (repo: RepoName, id: number, dispatchedAt?: numbe
   })
 
 /**
- * The box's labels: the minter's runner labels, a full run's and the light lane's, and the
- * listener's heavy scale sets (`sets`: `<repo>-gate`, `<repo>-normal`), each of which a job names
- * alone (box `ci-runner.md`, § The listener).
+ * The box's labels: the listener's heavy scale sets (`sets`: `<repo>-gate`, `<repo>-normal`), each
+ * of which a job names alone (box `ci-runner.md`, § The listener), and the retired minter's runner
+ * labels, a full run's and the light lane's (`full`, `light`: nothing serves them now).
  */
 export type RunnerLabels = {
   readonly full: string
@@ -200,10 +200,10 @@ export type RunnerLabels = {
 }
 
 /**
- * A repository's labels for its gate: its config's minter labels and its heavy scale sets. The
- * listener names its sets after the repository and its `CI_LISTENER_SET_TAG` (`acme/web`:
+ * A repository's labels for its gate: its heavy scale sets, and its config's retired minter labels.
+ * The listener names its sets after the repository and its `CI_LISTENER_SET_TAG` (`acme/web`:
  * `web-gate`, `web-normal`; tagged `proof`, `web-proof-gate`); a job's `runs-on` names one of them
- * only while the repository sends its runs there (`BOX_POOL`).
+ * while the repository sends its runs there (`BOX_POOL=listener`).
  */
 export const labelsFor = (labels: RunnerLabels, repo: string, tag = ''): RunnerLabels => {
   const name = [repo.slice(repo.indexOf('/') + 1), ...(tag === '' ? [] : [tag])].join('-')
@@ -223,11 +223,11 @@ export const setTagOf = (env: { readonly listenerSetTag?: Effect.Effect<string> 
 const notStarted = new Set(['queued', 'waiting', 'pending', 'requested'])
 
 /**
- * When the machine admitted the run: the first start of a heavy job (the minter's demand label, not
- * its light lane's; or a listener's heavy set, `web-gate`, `web-normal`) that a runner took. A
- * light job starts at once, and so does a listener's tail job once its needs are met; a skipped
- * one never runs; a queued one carries its queueing time as `started_at` (web's #789 read
- * "admitted after 1s" while every full job still queued).
+ * When the machine admitted the run: the first start of a heavy job (a listener's heavy set,
+ * `web-gate`, `web-normal`; or the retired minter's demand label, not its light lane's) that a
+ * runner took. A light job starts at once, and so does a listener's tail job once its needs are
+ * met; a skipped one never runs; a queued one carries its queueing time as `started_at` (web's #789
+ * read "admitted after 1s" while every full job still queued).
  */
 export const admittedAt = (jobs: ReadonlyArray<Job>, labels: RunnerLabels) =>
   Option.fromNullishOr(
@@ -247,10 +247,9 @@ export const admittedAt = (jobs: ReadonlyArray<Job>, labels: RunnerLabels) =>
 /**
  * Where a run's machine jobs ask to run, from their own labels (fixed when GitHub queued them): a
  * job naming any of the listener's sets (`<repo>-gate`, `-normal`, `-tail`, `-light`) is the
- * listener's, one naming the minter's labels (a full run's or the light lane's) the minter's; none
- * while no machine job is listed. The repository's `BOX_POOL` at the run's creation decided it, so
- * this holds where the listener's `repos` cannot (a repository it serves whose `BOX_POOL` has not
- * flipped yet).
+ * listener's; one naming the retired minter's labels (a full run's or the light lane's) is
+ * `minter`, which nothing serves (its gate stalls, said as such); none while no machine job is
+ * listed. The repository's `BOX_POOL` at the run's creation decided it.
  */
 export const poolOf = (
   jobs: ReadonlyArray<Job>,

@@ -1,4 +1,3 @@
-import { parseEnv } from './env.ts'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Layer, Option } from 'effect'
 import type { Types } from 'effect'
@@ -7,36 +6,17 @@ import { Base64 } from 'effect/encoding'
 import { TestClock } from 'effect/testing'
 import { BoxSummary } from '../api/box.ts'
 import { BoxCounts, BoxFailure } from '../api/testing/panel-wire.ts'
-import type { MinterState } from './files.ts'
-import {
-  annotationsPath,
-  listenerSets,
-  finishedListPath,
-  jobListPath,
-  runListPath,
-  runnerListPath,
-  runPath
-} from './github.ts'
+import { annotationsPath, finishedListPath, jobListPath, runPath } from './github.ts'
 import type { BoxJob, BoxRun } from './github.ts'
-import {
-  BoxStatus,
-  BoxStatusLive,
-  boxMayAsk,
-  latestFinished,
-  listenerBudgets,
-  minterConfig,
-  parseRunKeys,
-  strandedRuns
-} from './summary.ts'
-import { GitHubTransport } from '../github/transport.ts'
+import { BoxStatus, BoxStatusLive, boxMayAsk, latestFinished, listenerBudgets } from './summary.ts'
 import { fakeBoxFiles, quietHost } from './testing/fake-files.ts'
 import { fakeBoxTransport } from './testing/fake-transport.ts'
 import { contentsPath } from './workflow.ts'
 import type { ListenerQueueFile } from './listener.ts'
 
 // Moved from Panel (`src/lib/data/panel/ci.test.ts`): the answers are JSON values, GitHub is
-// `merge-queue`'s transport, tm.sh's queue is `tmEntries` (the status's queues show it), and a
-// stranded admitted run is reported.
+// `merge-queue`'s transport, tm.sh's queue is `tmEntries` (the status's queues show it). The runs
+// are the listener's (its queue.json), each read from GitHub.
 
 const now = Date.UTC(2026, 11, 8, 10, 0, 0)
 
@@ -44,16 +24,7 @@ const minute = 60_000
 
 const iso = (time: number) => new Date(time).toISOString()
 
-const config = [
-  "CI_REPOS='acme/web acme/catalog'",
-  'CI_DEMAND_LABEL=box',
-  'CI_LIGHT_LABEL=box-light',
-  'CI_FULL_RUNS=2',
-  'CI_FAST_RUNS=1',
-  'CI_SLOTS=16',
-  'CI_NAME_PREFIX=box',
-  "CI_DNS='1.1.1.1 9.9.9.9'  # public resolvers"
-].join('\n')
+const config = ["CI_LISTENER_REPOS='acme/web acme/catalog'", 'CI_SLOTS=16'].join('\n')
 
 const run = (id: number, fields: Partial<BoxRun> = {}): BoxRun => ({
   id,
@@ -74,7 +45,7 @@ const job = (id: number, name: string, fields: Partial<BoxJob> = {}): BoxJob => 
   name,
   status: 'queued',
   conclusion: null,
-  labels: ['self-hosted', 'box', 'run-1'],
+  labels: ['web-gate'],
   started_at: null,
   completed_at: null,
   ...fields
@@ -84,19 +55,53 @@ const runs = (list: ReadonlyArray<BoxRun>): Schema.Json => ({ workflow_runs: lis
 
 const jobs = (list: ReadonlyArray<BoxJob>): Schema.Json => ({ jobs: list })
 
-const minter = (fields: Partial<MinterState> = {}): MinterState => ({
-  config,
-  admitted: '[]',
-  skipped: '[]',
-  fullRuns: '2\n',
-  polledAt: now - 5000,
-  backoffUntil: undefined,
-  ...fields
+type HeldJob = ListenerQueueFile['classes'][string]['assigned'][number]
+
+/** A job as the listener's queue holds it (a waiting one says why it waits). */
+const held = (repo: string, id: number, name: string, set: string, wait?: string): HeldJob => {
+  const entry: Types.Mutable<HeldJob> = {
+    repo,
+    run: id,
+    job: name,
+    class: set.slice(set.lastIndexOf('-') + 1),
+    set,
+    firstSeen: iso(now - 5 * minute)
+  }
+
+  if (wait !== undefined) entry.wait = wait
+
+  return entry
+}
+
+// The listener now: web's gate run 1 holding two runners (unit running, e2e starting), PR run 2
+// waiting for the normal budget, catalog's light run 5 waiting for a slot.
+const listener = (at = now / 1000 - 5, waiting2?: string): ListenerQueueFile => ({
+  version: 2,
+  at,
+  repos: ['acme/web', 'acme/catalog'],
+  classes: {
+    gate: {
+      assigned: [],
+      starting: [held('acme/web', 1, 'e2e (chromium)', 'web-gate')],
+      running: [held('acme/web', 1, 'unit (all)', 'web-gate')]
+    },
+    normal: {
+      assigned: [held('acme/web', 2, 'db', 'web-normal', waiting2 ?? 'budget')],
+      starting: [],
+      running: []
+    },
+    light: {
+      assigned: [held('acme/catalog', 5, 'unit', 'catalog-light', 'slot')],
+      starting: [],
+      running: []
+    }
+  },
+  slots: {
+    budgets: { heavy: 11, light: 3, tail: 2, gateReserve: 6 },
+    used: { heavy: 2, light: 0, tail: 0 }
+  }
 })
 
-// web: the gate's run 1 admitted (static passed, unit running, e2e queued, a hosted job), PR 2
-// waiting, PR 3 skipped, run 4 on GitHub's runners (foreign); catalog: PR 5 waiting, listed in
-// two lists.
 const gateRun = run(1, {
   event: 'workflow_dispatch',
   head_branch: 'gate/pr-821',
@@ -119,51 +124,39 @@ const gateJobs = [
   })
 ]
 
-const waitingRun = run(2, { run_started_at: iso(now - 12 * minute), display_title: 'Kit' })
+const waitingRun = run(2, {
+  run_started_at: iso(now - 12 * minute),
+  display_title: 'Kit',
+  status: 'queued',
+  pull_requests: [{ number: 808 }]
+})
 
-const skippedRun = run(3)
-
-const foreignRun = run(4)
-
-const geoRun = run(5, {
+const catalogRun = run(5, {
   run_started_at: iso(now - 15 * minute),
+  status: 'queued',
   html_url: 'https://github.com/acme/catalog/actions/runs/5'
 })
 
-const seed = (files: Files) =>
+type Files = Effect.Success<typeof fakeBoxFiles>
+
+type GitHub = Effect.Success<typeof fakeBoxTransport>
+
+const seed = (files: Files, github: GitHub) =>
   Effect.gen(function* () {
-    yield* files.setMinter(
-      minter({
-        admitted: '[{"repo":"acme/web","id":1}]',
-        skipped: '[{"repo":"acme/web","id":3}]'
-      })
+    yield* files.setConfig(config)
+    yield* files.setListener(JSON.stringify(listener()))
+    yield* github.setAnswer(runPath('acme/web', 1), gateRun)
+    yield* github.setAnswer(jobListPath('acme/web', 1, 1), jobs(gateJobs))
+    yield* github.setAnswer(runPath('acme/web', 2), waitingRun)
+    yield* github.setAnswer(
+      jobListPath('acme/web', 2, 1),
+      jobs([job(21, 'db', { labels: ['web-normal'] })])
     )
-    yield* files.setAnswer(runListPath('acme/web', 'queued'), runs([waitingRun, skippedRun]))
-    yield* files.setAnswer(runListPath('acme/web', 'pending'), runs([]))
-    yield* files.setAnswer(runListPath('acme/web', 'in_progress'), runs([gateRun, foreignRun]))
-    yield* files.setAnswer(runListPath('acme/catalog', 'queued'), runs([geoRun]))
-    yield* files.setAnswer(runListPath('acme/catalog', 'in_progress'), runs([geoRun]))
-    yield* files.setAnswer(jobListPath('acme/web', 1, 1), jobs(gateJobs))
-    yield* files.setAnswer(jobListPath('acme/web', 2, 1), jobs([job(21, 'fast')]))
-    yield* files.setAnswer(jobListPath('acme/web', 3, 1), jobs([job(31, 'static')]))
-    yield* files.setAnswer(
-      jobListPath('acme/web', 4, 1),
-      jobs([job(41, 'test', { labels: ['ubuntu-latest'] })])
-    )
-    yield* files.setAnswer(
+    yield* github.setAnswer(runPath('acme/catalog', 5), catalogRun)
+    yield* github.setAnswer(
       jobListPath('acme/catalog', 5, 1),
-      jobs([job(51, 'unit', { labels: ['self-hosted', 'box-light', 'run-5'] })])
+      jobs([job(51, 'unit', { labels: ['catalog-light'] })])
     )
-    // The minter read catalog's run 5 alone once: its pull request is there.
-    yield* files.setAnswer(runPath('acme/catalog', 5), run(5, { pull_requests: [{ number: 64 }] }))
-    yield* files.setAnswer(runnerListPath('acme/web'), {
-      runners: [
-        { name: 'box-1-1', status: 'online', busy: true },
-        { name: 'box-2-1', status: 'online', busy: true },
-        { name: 'box-3-1', status: 'online', busy: false },
-        { name: 'laptop', status: 'online', busy: true }
-      ]
-    })
     yield* files.setGateStatuses([
       JSON.stringify({
         version: 1,
@@ -194,17 +187,13 @@ const setup = Effect.gen(function* () {
   return { files, github, layer }
 })
 
-type Files = Effect.Success<typeof fakeBoxFiles>
-
-type GitHub = Effect.Success<typeof fakeBoxTransport>
-
 /** No gate titles of `merge-queue`'s own: tm.sh's are the only ones. */
 const noTitles = () => undefined
 
 /** The summary now, within a layer already built. */
 const read = Effect.flatMap(BoxStatus, box => box.summary(noTitles))
 
-/** The summary, which must be there (a minter runs). */
+/** The summary, which must be there (a runner is installed). */
 const present = (summary: Option.Option<BoxSummary>) =>
   Option.match(summary, {
     onNone: () => Effect.die('no summary'),
@@ -246,47 +235,6 @@ describe('listenerBudgets', () => {
   })
 })
 
-describe('minterConfig', () => {
-  it('reads config.env as the shell sources it, the guard holding full runs at one', () => {
-    expect(parseEnv(config).get('CI_DNS')).toBe('1.1.1.1 9.9.9.9')
-    expect(minterConfig({ config, fullRuns: '1\n' })).toEqual({
-      repos: ['acme/web', 'acme/catalog'],
-      slots: 16,
-      // No CI_LISTENER_SLOTS: every slot the minter's.
-      ownSlots: 16,
-      fullRuns: 1,
-      fastRuns: 1,
-      labels: { full: 'box', light: 'box-light', sets: { full: [], light: [] } },
-      prefix: 'box',
-      listenerPrefix: 'boxl'
-    })
-    // The listener's sets, from its repositories (and the proofs' tag).
-    expect(
-      minterConfig({
-        config: `${config}\nCI_LISTENER_REPOS='acme/web'\nCI_LISTENER_PREFIX=boxl\n`,
-        fullRuns: undefined
-      }).labels.sets
-    ).toEqual({ full: ['web-gate', 'web-normal', 'web-tail'], light: ['web-light'] })
-    expect(listenerSets(['acme/web'], 'proof').light).toEqual(['web-proof-light'])
-    // Configured at one, the minter no longer writes `full-runs`: a stale 2 says nothing.
-    expect(
-      minterConfig({ config: config.replace('CI_FULL_RUNS=2', 'CI_FULL_RUNS=1'), fullRuns: '2\n' })
-        .fullRuns
-    ).toBe(1)
-    expect(minterConfig({ config, fullRuns: undefined }).fullRuns).toBe(2)
-    expect(minterConfig({ config: '', fullRuns: undefined })).toMatchObject({
-      repos: [],
-      fullRuns: 1,
-      labels: { full: 'box', light: 'box-light' }
-    })
-  })
-
-  it('reads the admission state, unreadable as empty', () => {
-    expect(parseRunKeys('[{"repo":"acme/web","id":1}]')).toEqual([{ repo: 'acme/web', id: 1 }])
-    expect(parseRunKeys('{')).toEqual([])
-  })
-})
-
 describe('latestFinished', () => {
   const finished = (id: number, conclusion: string, minutesAgo: number) => ({
     repo: 'acme/web',
@@ -311,20 +259,32 @@ describe('latestFinished', () => {
   })
 })
 
+describe('boxMayAsk', () => {
+  it('asks within a third of the budget, and never while GitHub holds requests back', () => {
+    const usage = { used: 499, budget: 1500, remaining: Option.none(), blockedUntil: Option.none() }
+
+    expect(boxMayAsk(usage, now)).toBe(true)
+    expect(boxMayAsk({ ...usage, used: 500 }, now)).toBe(false)
+    expect(boxMayAsk({ ...usage, blockedUntil: Option.some(now + 1) }, now)).toBe(false)
+  })
+})
+
 describe('BoxStatus', () => {
-  it.effect('answers nothing where no minter runs', () =>
+  it.effect('answers nothing where no runner is installed (no config.env)', () =>
     Effect.gen(function* () {
-      const { layer } = yield* setup
+      const { files, layer } = yield* setup
+
+      yield* files.setListener(JSON.stringify(listener()))
 
       expect(yield* summary(layer)).toEqual(Option.none())
     })
   )
 
-  it.effect("reads the admitted and waiting runs from the minter's answers, no GitHub", () =>
+  it.effect("shows the listener's runs as GitHub answers them, admitted then waiting", () =>
     Effect.gen(function* () {
       const { files, github, layer } = yield* setup
 
-      yield* seed(files)
+      yield* seed(files, github)
 
       const ci = yield* present(yield* summary(layer))
 
@@ -336,82 +296,138 @@ describe('BoxStatus', () => {
           event: 'gate',
           branch: 'gate/pr-821',
           pr: 821,
+          // tm.sh's title for the gated pull request (the run's own is `verify`).
           title: 'Schedules',
           class: 'full',
           startedAt: now - 20 * minute,
           runningSince: now - 8 * minute,
+          // Its jobs on the box only: GitHub's hosted job left out.
           jobs: [
             { name: 'static', state: 'success' },
             { name: 'unit (all)', state: 'running' },
             { name: 'e2e (chromium)', state: 'queued' }
           ],
-          // GitHub's own word on the run: no conclusion before it completes.
           status: 'in_progress'
         }
       ])
-      // Oldest first; the skipped and the foreign run left out, catalog's listed once.
-      expect(ci.waiting.map(entry => [entry.repo, entry.id, entry.pr, entry.class])).toEqual([
-        ['acme/catalog', 5, 64, 'light'],
-        ['acme/web', 2, undefined, 'full']
+      // In the listener's order: the normal run, then the light one.
+      expect(ci.waiting.map(entry => [entry.repo, entry.id, entry.class, entry.pr])).toEqual([
+        ['acme/web', 2, 'full', 808],
+        ['acme/catalog', 5, 'light', undefined]
       ])
+      expect(ci.waiting[1]?.url).toBe('https://github.com/acme/catalog/actions/runs/5')
+      // The slots holding a runner (unit running, e2e starting) out of CI_SLOTS; the budgets.
       expect(ci.box).toEqual({
         slots: { used: 2, cap: 16 },
-        full: { used: 1, cap: 2 },
-        light: { used: 0, cap: 1 },
-        minterSlots: 16,
-        cpu: { avg10: 0, avg60: 0, avg300: 0 },
-        memory: { avg10: 0, avg60: 0, avg300: 0 },
-        swap: { used: 0, total: quietHost.swap?.total ?? 0 }
+        listener: {
+          heavy: { used: 2, cap: 11 },
+          reserve: 6,
+          light: { used: 0, cap: 3 },
+          tail: { used: 0, cap: 2 }
+        },
+        ...quietHost
       })
-      expect(ci.stranded).toEqual([])
-      expect(ci.polledAt).toBe(now - 5000)
-      // Only what the minter never reads: web's pull request 2 (once), the finished runs.
-      expect(yield* github.calls).toEqual([
-        runPath('acme/web', 2),
-        finishedListPath('acme/web'),
-        finishedListPath('acme/catalog')
-      ])
+      expect(ci.failed).toBe(false)
+      expect(ci.latestFailure).toBeUndefined()
     })
   )
 
-  it.effect(
-    'shares a summary for 10 s; finished runs and a failed PR lookup are read again a minute later',
-    () =>
-      Effect.gen(function* () {
-        const { files, github, layer } = yield* setup
+  it.effect('shows no runs and no budgets while the listener does not run (its queue stale)', () =>
+    Effect.gen(function* () {
+      const { files, github, layer } = yield* setup
 
-        yield* seed(files)
+      yield* seed(files, github)
+      yield* files.setListener(JSON.stringify(listener(now / 1000 - 120)))
 
-        yield* Effect.gen(function* () {
-          yield* read
-          yield* TestClock.adjust('5 seconds')
-          yield* read
+      const ci = yield* present(yield* summary(layer))
 
-          expect(yield* github.calls).toHaveLength(3)
+      expect(ci.running).toEqual([])
+      expect(ci.waiting).toEqual([])
+      expect(ci.box.slots).toEqual({ used: 0, cap: 16 })
+      expect(ci.box.listener).toBeUndefined()
+      expect((yield* github.calls).filter(path => path.startsWith(runPath('acme/web', 1)))).toEqual(
+        []
+      )
+    })
+  )
 
-          yield* TestClock.adjust('10 seconds')
-          yield* read
+  it.effect("keeps a run's last answer while GitHub fails; one never read waits until it is", () =>
+    Effect.gen(function* () {
+      const { files, github, layer } = yield* setup
 
-          expect(yield* github.calls).toHaveLength(3)
+      yield* seed(files, github)
+      yield* github.setUnreachable(runPath('acme/catalog', 5), true)
 
-          yield* TestClock.adjust('1 minute')
-          // The minter polled meanwhile.
-          yield* files.setMinter(
-            minter({
-              admitted: '[{"repo":"acme/web","id":1}]',
-              skipped: '[{"repo":"acme/web","id":3}]',
-              polledAt: now + 70_000
-            })
-          )
-          yield* read
+      yield* Effect.gen(function* () {
+        const first = yield* present(yield* read)
 
-          expect((yield* github.calls).slice(3)).toEqual([
-            runPath('acme/web', 2),
-            finishedListPath('acme/web'),
-            finishedListPath('acme/catalog')
-          ])
-        }).pipe(Effect.provide(layer))
+        expect(first.waiting.map(entry => entry.id)).toEqual([2])
+
+        // Run 2's reads fail now: shown as last read; run 5 read at last.
+        yield* github.setUnreachable(runPath('acme/catalog', 5), false)
+        yield* github.setUnreachable(runPath('acme/web', 2), true)
+        yield* github.setUnreachable(jobListPath('acme/web', 2, 1), true)
+        yield* TestClock.adjust('11 seconds')
+
+        const later = yield* present(yield* read)
+
+        expect(later.waiting.map(entry => [entry.id, entry.pr, entry.jobs])).toEqual([
+          [2, 808, [{ name: 'db', state: 'queued' }]],
+          [5, undefined, [{ name: 'unit', state: 'queued' }]]
+        ])
+      }).pipe(Effect.provide(layer))
+    })
+  )
+
+  it.effect("shows the listener's jobs of a run whose jobs GitHub has not answered", () =>
+    Effect.gen(function* () {
+      const { files, github, layer } = yield* setup
+
+      yield* seed(files, github)
+      yield* github.setAnswer(jobListPath('acme/web', 1, 1), undefined)
+
+      const ci = yield* present(yield* summary(layer))
+
+      expect(ci.running[0]).toMatchObject({
+        id: 1,
+        class: 'full',
+        jobs: [
+          { name: 'e2e (chromium)', state: 'queued' },
+          { name: 'unit (all)', state: 'running' }
+        ]
       })
+      expect(ci.running[0]?.runningSince).toBeUndefined()
+    })
+  )
+
+  it.effect('says a run the listener was denied a runner for, from its queue', () =>
+    Effect.gen(function* () {
+      const { files, github, layer } = yield* setup
+
+      yield* seed(files, github)
+      yield* files.setListener(JSON.stringify(listener(now / 1000 - 5, 'denied:workflow')))
+
+      const ci = yield* present(yield* summary(layer))
+
+      expect(ci.waiting[0]?.denial).toContain('runner denied: untrusted workflow run')
+      expect(ci.running[0]?.denial).toBeUndefined()
+    })
+  )
+
+  it.effect('asks GitHub nothing once the dashboard’s share of the budget is used', () =>
+    Effect.gen(function* () {
+      const { files, github, layer } = yield* setup
+
+      yield* seed(files, github)
+      // No budget left: not even a third of it.
+      yield* github.setBudget(0)
+
+      const ci = yield* present(yield* summary(layer))
+
+      expect(yield* github.calls).toEqual([])
+      expect(ci.running).toEqual([])
+      expect(ci.box.slots).toEqual({ used: 2, cap: 16 })
+    })
   )
 
   it.effect("reads a run's workflow file once per commit: its name and stages shown", () =>
@@ -421,20 +437,11 @@ describe('BoxStatus', () => {
       const workflow = { name: 'verify', path, head_sha: 'c'.repeat(40) }
       const file = contentsPath('acme/web', path, workflow.head_sha)
 
-      yield* seed(files)
+      yield* seed(files, github)
       // The gate's run and the waiting PR run at the same commit; catalog's file not there.
-      yield* files.setAnswer(
-        runListPath('acme/web', 'queued'),
-        runs([{ ...waitingRun, ...workflow }, skippedRun])
-      )
-      yield* files.setAnswer(
-        runListPath('acme/web', 'in_progress'),
-        runs([{ ...gateRun, ...workflow }, foreignRun])
-      )
-      yield* files.setAnswer(
-        runListPath('acme/catalog', 'queued'),
-        runs([{ ...geoRun, ...workflow }])
-      )
+      yield* github.setAnswer(runPath('acme/web', 1), { ...gateRun, ...workflow })
+      yield* github.setAnswer(runPath('acme/web', 2), { ...waitingRun, ...workflow })
+      yield* github.setAnswer(runPath('acme/catalog', 5), { ...catalogRun, ...workflow })
       yield* github.setAnswer(file, {
         sha: 'blob1',
         encoding: 'base64',
@@ -455,8 +462,8 @@ describe('BoxStatus', () => {
 
         expect(ci.running[0]).toMatchObject({ id: 1, workflow: 'verify', stages })
         expect(ci.waiting.map(each => [each.id, each.workflow, each.stages])).toEqual([
-          [5, 'verify', undefined],
-          [2, 'verify', stages]
+          [2, 'verify', stages],
+          [5, 'verify', undefined]
         ])
         expect(yield* reads).toEqual([file, contentsPath('acme/catalog', path, workflow.head_sha)])
 
@@ -471,47 +478,6 @@ describe('BoxStatus', () => {
     })
   )
 
-  it.effect(
-    'keeps a file too large to send as no stages; tries one the rate limit kept again',
-    () =>
-      Effect.gen(function* () {
-        const { files, github, layer } = yield* setup
-        const path = '.github/workflows/verify.yml'
-        const workflow = { name: 'verify', path, head_sha: 'd'.repeat(40) }
-        const large = contentsPath('acme/web', path, workflow.head_sha)
-
-        yield* seed(files)
-        yield* files.setAnswer(
-          runListPath('acme/web', 'in_progress'),
-          runs([{ ...gateRun, ...workflow }, foreignRun])
-        )
-        // 1 MB and up: GitHub sends the file's blob, not its content.
-        yield* github.setAnswer(large, { sha: 'blob2', encoding: 'none', content: '' })
-        yield* github.setRateLimited(now + 30_000)
-
-        const reads = Effect.map(github.calls, calls =>
-          calls.filter(call => call.includes('/contents/'))
-        )
-
-        yield* Effect.gen(function* () {
-          // Rate limited: not asked, tried again a minute later.
-          expect((yield* present(yield* read)).running[0]?.stages).toBeUndefined()
-          expect(yield* reads).toEqual([])
-
-          yield* TestClock.adjust('1 minute')
-          yield* github.setRateLimited(undefined)
-          expect((yield* present(yield* read)).running[0]?.stages).toBeUndefined()
-          expect(yield* reads).toEqual([large])
-
-          // Too large: final, never asked again.
-          yield* TestClock.adjust('2 minutes')
-          yield* read
-
-          expect(yield* reads).toEqual([large])
-        }).pipe(Effect.provide(layer))
-      })
-  )
-
   it.effect("learns a gate workflow's stages at main's tip, read again a minute later", () =>
     Effect.gen(function* () {
       const { files, github, layer } = yield* setup
@@ -521,7 +487,7 @@ describe('BoxStatus', () => {
       const tip = contentsPath(verify.repo, verify.path, verify.ref)
       const none = contentsPath(absent.repo, absent.path, absent.ref)
 
-      yield* seed(files)
+      yield* seed(files, github)
       yield* github.setAnswer(tip, {
         sha: 'blob3',
         encoding: 'base64',
@@ -566,87 +532,11 @@ describe('BoxStatus', () => {
     })
   )
 
-  it.effect('tries a gate tip GitHub did not answer again a minute later, keeping its stages', () =>
-    Effect.gen(function* () {
-      const { files, github, layer } = yield* setup
-      const verify = { repo: 'acme/web', path: '.github/workflows/verify.yml', ref: 'main' }
-      const tip = contentsPath(verify.repo, verify.path, verify.ref)
-      const stages = [{ job: 'static', name: 'static' }]
-
-      yield* seed(files)
-      yield* github.setAnswer(tip, {
-        sha: 'blob4',
-        encoding: 'base64',
-        content: Base64.encode('jobs:\n  static: {}\n')
-      })
-
-      const reads = Effect.map(github.calls, calls => calls.filter(call => call === tip))
-
-      yield* Effect.gen(function* () {
-        const box = yield* BoxStatus
-
-        yield* box.summary(noTitles, [verify])
-
-        expect(yield* box.gateStages(verify)).toEqual(stages)
-
-        // A minute on, no answer (a reset connection): the stages kept, asked again a minute later.
-        yield* github.setUnreachable(tip, true)
-        yield* TestClock.adjust('1 minute')
-        yield* box.summary(noTitles, [verify])
-
-        expect(yield* reads).toHaveLength(2)
-        expect(yield* box.gateStages(verify)).toEqual(stages)
-
-        yield* github.setUnreachable(tip, false)
-        yield* TestClock.adjust('15 seconds')
-        yield* box.summary(noTitles, [verify])
-
-        expect(yield* reads).toHaveLength(2)
-
-        yield* TestClock.adjust('1 minute')
-        yield* box.summary(noTitles, [verify])
-
-        expect(yield* reads).toHaveLength(3)
-        expect(yield* box.gateStages(verify)).toEqual(stages)
-      }).pipe(Effect.provide(layer))
-    })
-  )
-
-  it.effect('asks GitHub for the lists and the admitted runs once the minter stops polling', () =>
-    Effect.gen(function* () {
-      const { files, github, layer } = yield* setup
-
-      yield* seed(files)
-      yield* files.setMinter(
-        minter({ admitted: '[{"repo":"acme/web","id":1}]', polledAt: now - 2 * minute })
-      )
-      yield* github.setAnswer(runListPath('acme/web', 'in_progress'), runs([gateRun]))
-      yield* github.setAnswer(
-        jobListPath('acme/web', 1, 1),
-        jobs(gateJobs.map(entry => ({ ...entry, status: 'completed', conclusion: 'success' })))
-      )
-
-      const ci = yield* present(yield* summary(layer))
-      const calls = yield* github.calls
-
-      expect(ci.running[0]?.jobs.map(entry => entry.state)).toEqual([
-        'success',
-        'success',
-        'success'
-      ])
-      expect(calls).toContain(runListPath('acme/catalog', 'queued'))
-      expect(calls).toContain(jobListPath('acme/web', 1, 1))
-      // A waiting run's kept jobs only place it in the queue.
-      expect(calls).not.toContain(jobListPath('acme/web', 2, 1))
-      expect(calls).not.toContain(jobListPath('acme/catalog', 5, 1))
-    })
-  )
-
   it.effect('marks the latest finished box run failed, with its job and cause, read once', () =>
     Effect.gen(function* () {
       const { files, github, layer } = yield* setup
 
-      yield* seed(files)
+      yield* seed(files, github)
 
       const failed = run(9, {
         status: 'completed',
@@ -661,9 +551,7 @@ describe('BoxStatus', () => {
         // On GitHub's runners: not the box's.
         run(10, { status: 'completed', conclusion: 'success', updated_at: iso(now - minute) })
       ])
-      yield* files.setAnswer(jobListPath('acme/web', 8, 1), jobs([job(81, 'static')]))
-      yield* files.setAnswer(jobListPath('acme/web', 9, 1), jobs([job(91, 'static')]))
-      yield* files.setAnswer(
+      yield* github.setAnswer(
         jobListPath('acme/web', 10, 1),
         jobs([job(101, 'static', { labels: ['ubuntu-latest'] })])
       )
@@ -698,6 +586,12 @@ describe('BoxStatus', () => {
         }
       ])
 
+      const jobReads = (id: number) =>
+        Effect.map(
+          github.calls,
+          calls => calls.filter(path => path === jobListPath('acme/web', id, 1)).length
+        )
+
       yield* Effect.gen(function* () {
         const ci = yield* present(yield* read)
 
@@ -708,7 +602,6 @@ describe('BoxStatus', () => {
           url: 'https://github.com/acme/web/actions/runs/9',
           event: 'pull_request',
           branch: 'feat/9',
-          pr: undefined,
           title: 'Agents list',
           at: now - 3 * minute,
           job: 'e2e (chromium)',
@@ -716,13 +609,15 @@ describe('BoxStatus', () => {
           test: 'e2e/runner.test.ts:42 › stops waiting when a navigation ends',
           message: 'expected 5054 to be less than 5000'
         })
+        // Newest first, up to the latest box failure: run 8 (older) never asked.
+        expect(yield* jobReads(8)).toBe(0)
 
         // A newer pass clears the mark; the failure stays the latest failure, not read again.
         yield* finishedFor(github, 'acme/web', [
           run(11, { status: 'completed', conclusion: 'success', updated_at: iso(now) }),
           failed
         ])
-        yield* files.setAnswer(jobListPath('acme/web', 11, 1), jobs([job(111, 'static')]))
+        yield* github.setAnswer(jobListPath('acme/web', 11, 1), jobs([job(111, 'static')]))
         yield* TestClock.adjust('2 minutes')
 
         const later = yield* present(yield* read)
@@ -730,183 +625,10 @@ describe('BoxStatus', () => {
 
         expect(later.failed).toBe(false)
         expect(later.latestFailure?.id).toBe(9)
-        expect(calls.filter(path => path === jobListPath('acme/web', 9, 1))).toHaveLength(1)
+        // Once to know it ran on the box, once for its failing job: never again.
+        expect(yield* jobReads(9)).toBe(2)
+        expect(yield* jobReads(10)).toBe(1)
         expect(calls.filter(path => path === annotationsPath('acme/web', 92))).toHaveLength(1)
-      }).pipe(Effect.provide(layer))
-    })
-  )
-
-  it.effect('reads a run the minter has not read yet from GitHub, again only after a minute', () =>
-    Effect.gen(function* () {
-      const { files, github, layer } = yield* setup
-
-      yield* seed(files)
-      // Every slot busy: the minter stopped polling, and a run came after its last look.
-      yield* files.setMinter(
-        minter({ admitted: '[{"repo":"acme/web","id":1}]', polledAt: now - 3 * minute })
-      )
-
-      const late = run(7, { run_started_at: iso(now - minute), display_title: 'Late' })
-
-      yield* github.setAnswer(runListPath('acme/web', 'queued'), runs([waitingRun, late]))
-      yield* github.setAnswer(jobListPath('acme/web', 7, 1), jobs([job(71, 'static')]))
-
-      yield* Effect.gen(function* () {
-        const ci = yield* present(yield* read)
-
-        expect(ci.waiting.map(entry => entry.id)).toEqual([5, 2, 7])
-
-        yield* TestClock.adjust('15 seconds')
-        yield* read
-        yield* TestClock.adjust('1 minute')
-        yield* read
-
-        const reads = (yield* github.calls).filter(path => path === jobListPath('acme/web', 7, 1))
-
-        expect(reads).toHaveLength(2)
-      }).pipe(Effect.provide(layer))
-    })
-  )
-
-  it.effect(
-    "shows the listener's runs admitted, their jobs from GitHub, outside the minter's caps",
-    () =>
-      Effect.gen(function* () {
-        const { files, github, layer } = yield* setup
-
-        yield* seed(files)
-        yield* files.setMinter(
-          minter({
-            config: `${config}\nCI_LISTENER_REPOS='acme/web'\nCI_LISTENER_PREFIX=boxl\n`,
-            admitted: '[{"repo":"acme/web","id":1}]'
-          })
-        )
-
-        // A normal run on the listener's sets (BOX_POOL): the minter read its jobs once, queued,
-        // and never again (their labels are none of its own).
-        const pooled = run(8, { run_started_at: iso(now - 6 * minute), display_title: 'Pooled' })
-        const gateLabel = { labels: ['web-normal'] }
-
-        yield* files.setAnswer(
-          runListPath('acme/web', 'in_progress'),
-          runs([gateRun, foreignRun, pooled])
-        )
-        yield* files.setAnswer(jobListPath('acme/web', 8, 1), jobs([job(81, 'static', gateLabel)]))
-        yield* github.setAnswer(
-          jobListPath('acme/web', 8, 1),
-          jobs([
-            job(81, 'static', {
-              ...gateLabel,
-              status: 'in_progress',
-              started_at: iso(now - 5 * minute)
-            }),
-            job(82, 'test', { labels: ['web-tail'] })
-          ])
-        )
-        yield* files.setAnswer(runnerListPath('acme/web'), {
-          runners: [
-            { name: 'box-1-1', status: 'online', busy: true },
-            { name: 'boxl-9-1', status: 'online', busy: true },
-            { name: 'boxl-10-1', status: 'online', busy: false }
-          ]
-        })
-        yield* files.setQueue({
-          listener: JSON.stringify({
-            version: 2,
-            at: now / 1000,
-            repos: ['acme/web'],
-            classes: {
-              normal: {
-                assigned: [],
-                starting: [],
-                running: [
-                  {
-                    repo: 'acme/web',
-                    run: 8,
-                    job: 'static',
-                    class: 'normal',
-                    set: 'web-normal',
-                    firstSeen: iso(now - 6 * minute),
-                    runner: 'boxl-9-1',
-                    slot: 9
-                  }
-                ]
-              }
-            }
-          })
-        })
-
-        const ci = yield* present(yield* summary(layer))
-        const shown = ci.running.find(entry => entry.id === 8)
-
-        expect(shown).toMatchObject({
-          class: 'full',
-          runningSince: now - 5 * minute,
-          jobs: [
-            { name: 'static', state: 'running' },
-            { name: 'test', state: 'queued' }
-          ]
-        })
-        // Both pools' busy runners take slots; the minter's caps count its own admitted run only.
-        expect(ci.box.slots).toEqual({ used: 2, cap: 16 })
-        expect(ci.box.full).toEqual({ used: 1, cap: 2 })
-        expect(yield* github.calls).toContain(jobListPath('acme/web', 8, 1))
-      })
-  )
-
-  it.effect('asks GitHub nothing while the minter backs off after a rate limit', () =>
-    Effect.gen(function* () {
-      const { files, github, layer } = yield* setup
-
-      yield* seed(files)
-      yield* files.setMinter(
-        minter({
-          admitted: '[{"repo":"acme/web","id":1}]',
-          skipped: '[{"repo":"acme/web","id":3}]',
-          backoffUntil: now + 5 * minute
-        })
-      )
-
-      const ci = yield* present(yield* summary(layer))
-
-      // From the minter's answers alone.
-      expect(ci.running.map(entry => entry.id)).toEqual([1])
-      expect(yield* github.calls).toEqual([])
-    })
-  )
-
-  it.effect('tries a failed lookup again a minute later, not on every summary', () =>
-    Effect.gen(function* () {
-      const { files, github, layer } = yield* setup
-
-      yield* seed(files)
-      // GitHub holds requests back: the dashboard does not even ask (the hold is in the usage).
-      yield* github.setRateLimited(now + 30_000)
-
-      yield* Effect.gen(function* () {
-        const first = yield* present(yield* read)
-
-        expect(first.waiting.find(entry => entry.id === 2)?.pr).toBeUndefined()
-
-        yield* github.setRateLimited(undefined)
-        yield* github.setAnswer(
-          runPath('acme/web', 2),
-          run(2, { pull_requests: [{ number: 808 }] })
-        )
-        yield* TestClock.adjust('15 seconds')
-        yield* read
-
-        const prReads = () =>
-          Effect.map(github.calls, calls => calls.filter(path => path === runPath('acme/web', 2)))
-
-        expect(yield* prReads()).toHaveLength(0)
-
-        yield* TestClock.adjust('1 minute')
-
-        const later = yield* present(yield* read)
-
-        expect(yield* prReads()).toHaveLength(1)
-        expect(later.waiting.find(entry => entry.id === 2)?.pr).toBe(808)
       }).pipe(Effect.provide(layer))
     })
   )
@@ -915,7 +637,7 @@ describe('BoxStatus', () => {
     Effect.gen(function* () {
       const { files, github, layer } = yield* setup
 
-      yield* seed(files)
+      yield* seed(files, github)
 
       const failed = run(9, {
         status: 'completed',
@@ -924,16 +646,16 @@ describe('BoxStatus', () => {
       })
 
       yield* finishedFor(github, 'acme/web', [failed])
-      yield* files.setAnswer(jobListPath('acme/web', 9, 1), jobs([job(91, 'static')]))
 
       const jobReads = Effect.map(github.calls, calls =>
         calls.filter(path => path === jobListPath('acme/web', 9, 1))
       )
 
       yield* Effect.gen(function* () {
+        // Its jobs not answered: not known to be the box's yet.
         const first = yield* present(yield* read)
 
-        expect(first.latestFailure?.job).toBeUndefined()
+        expect(first.latestFailure).toBeUndefined()
 
         yield* github.setAnswer(
           jobListPath('acme/web', 9, 1),
@@ -949,7 +671,7 @@ describe('BoxStatus', () => {
 
         const later = yield* present(yield* read)
 
-        expect(yield* jobReads).toHaveLength(2)
+        expect(yield* jobReads).toHaveLength(3)
         expect(later.latestFailure?.job).toBe('static')
       }).pipe(Effect.provide(layer))
     })
@@ -959,11 +681,10 @@ describe('BoxStatus', () => {
     Effect.gen(function* () {
       const { files, github, layer } = yield* setup
 
-      yield* seed(files)
+      yield* seed(files, github)
       yield* finishedFor(github, 'acme/web', [
         run(9, { status: 'completed', conclusion: 'failure', updated_at: iso(now - 3 * minute) })
       ])
-      yield* files.setAnswer(jobListPath('acme/web', 9, 1), jobs([job(91, 'static')]))
       yield* github.setAnswer(
         jobListPath('acme/web', 9, 1),
         jobs([
@@ -1010,37 +731,18 @@ describe('BoxStatus', () => {
           test: 'e2e/a.test.ts:3',
           message: 'boom'
         })
-        expect(yield* reads(jobListPath('acme/web', 9, 1))).toBe(1)
+        // Once to know it ran on the box, once for its failing job.
+        expect(yield* reads(jobListPath('acme/web', 9, 1))).toBe(2)
         expect(yield* reads(annotationsPath('acme/web', 92))).toBe(2)
       }).pipe(Effect.provide(layer))
     })
   )
 
-  it.effect("asks GitHub with the minter's ETag for a path it kept", () =>
+  it.effect("shows a tm.sh gate whose process is gone as stopped; its title, then GitHub's", () =>
     Effect.gen(function* () {
       const { files, github, layer } = yield* setup
 
-      yield* seed(files)
-      yield* files.setMinter(
-        minter({ admitted: '[{"repo":"acme/web","id":1}]', polledAt: now - 3 * minute })
-      )
-      yield* files.setAnswer(runListPath('acme/web', 'pending'), runs([]), 'W/"kept"')
-
-      yield* summary(layer)
-
-      const calls = yield* github.calls
-      const seeds = yield* github.seeds
-
-      expect(seeds[calls.indexOf(runListPath('acme/web', 'pending'))]).toBe('W/"kept"')
-      expect(seeds[calls.indexOf(runListPath('acme/web', 'queued'))]).toBeUndefined()
-    })
-  )
-
-  it.effect("shows a tm.sh gate whose process is gone as stopped; its title, then GitHub's", () =>
-    Effect.gen(function* () {
-      const { files, layer } = yield* setup
-
-      yield* seed(files)
+      yield* seed(files, github)
       yield* files.setCommand(4242, 'vim notes.md')
 
       yield* Effect.gen(function* () {
@@ -1063,9 +765,9 @@ describe('BoxStatus', () => {
 
   it.effect("names a gate run by merge-queue's own entry's title first", () =>
     Effect.gen(function* () {
-      const { files, layer } = yield* setup
+      const { files, github, layer } = yield* setup
 
-      yield* seed(files)
+      yield* seed(files, github)
 
       const titled = yield* Effect.flatMap(BoxStatus, box =>
         box.summary((repo, pr) =>
@@ -1077,89 +779,11 @@ describe('BoxStatus', () => {
     })
   )
 
-  it.effect('reports an admitted run of a repository the minter no longer mints for', () =>
-    Effect.gen(function* () {
-      const { files, layer } = yield* setup
-
-      yield* seed(files)
-      // acme/draw-ing renamed to acme/drawing: its admitted run holds a slot.
-      yield* files.setMinter(
-        minter({ admitted: '[{"repo":"acme/web","id":1},{"repo":"acme/draw-ing","id":70}]' })
-      )
-
-      const ci = yield* present(yield* summary(layer))
-
-      expect(ci.stranded).toEqual([{ repo: 'acme/draw-ing', id: 70 }])
-      // It holds an admission: the full runs' count says so.
-      expect(ci.box.full).toEqual({ used: 2, cap: 2 })
-      expect(ci.running.map(entry => entry.id)).toEqual([1])
-      expect(
-        strandedRuns(parseRunKeys('[{"repo":"acme/app","id":3}]'), minterConfig(minter()))
-      ).toEqual([{ repo: 'acme/app', id: 3 }])
-      // A config.env with no readable CI_REPOS says nothing is stranded.
-      expect(
-        strandedRuns(
-          parseRunKeys('[{"repo":"acme/app","id":3}]'),
-          minterConfig({ config: '', fullRuns: undefined })
-        )
-      ).toEqual([])
-    })
-  )
-
-  it.effect(
-    "stops asking GitHub once the dashboard's share of the budget is used; gates go on",
-    () =>
-      Effect.gen(function* () {
-        const { files, github, layer } = yield* setup
-
-        yield* seed(files)
-        // The minter stopped polling: the lists, the runners and the finished runs are all asked.
-        yield* files.setMinter(
-          minter({ admitted: '[{"repo":"acme/web","id":1}]', polledAt: now - 3 * minute })
-        )
-        // A budget of 9: the dashboard's third is 3.
-        yield* github.setBudget(9)
-
-        const ci = yield* present(yield* summary(layer))
-
-        expect(yield* github.calls).toHaveLength(3)
-        // What it did not ask, it read from the minter's kept answers.
-        expect(ci.running.map(entry => entry.id)).toEqual([1])
-
-        // A gate's request still goes through: the rest of the budget is the gates'.
-        yield* github.setAnswer('repos/acme/web/pulls/5', { number: 5 })
-
-        const gate = yield* Effect.flatMap(GitHubTransport, transport =>
-          transport.request({ method: 'GET', path: 'repos/acme/web/pulls/5' })
-        ).pipe(Effect.provide(github.layer))
-
-        expect(gate.status).toBe(200)
-        expect(
-          boxMayAsk(
-            { used: 2, budget: 9, remaining: Option.none(), blockedUntil: Option.none() },
-            now
-          )
-        ).toBe(true)
-        expect(
-          boxMayAsk(
-            { used: 3, budget: 9, remaining: Option.none(), blockedUntil: Option.none() },
-            now
-          )
-        ).toBe(false)
-        expect(
-          boxMayAsk(
-            { used: 0, budget: 9, remaining: Option.none(), blockedUntil: Option.some(now + 1) },
-            now
-          )
-        ).toBe(false)
-      })
-  )
-
   it.effect('serves the last summary at once, a fresh one computed behind it once past 10 s', () =>
     Effect.gen(function* () {
-      const { files, layer } = yield* setup
+      const { files, github, layer } = yield* setup
 
-      yield* seed(files)
+      yield* seed(files, github)
 
       yield* Effect.gen(function* () {
         const box = yield* BoxStatus
@@ -1187,11 +811,11 @@ describe('BoxStatus', () => {
       Effect.gen(function* () {
         const { files, github, layer } = yield* setup
 
-        yield* seed(files)
+        yield* seed(files, github)
         yield* finishedFor(github, 'acme/web', [
           run(9, { status: 'completed', conclusion: 'failure', updated_at: iso(now - minute) })
         ])
-        yield* files.setAnswer(jobListPath('acme/web', 9, 1), jobs([job(91, 'static')]))
+        yield* github.setAnswer(jobListPath('acme/web', 9, 1), jobs([job(91, 'static')]))
 
         const ci = yield* present(yield* summary(layer))
         const json = yield* Schema.encodeEffect(Schema.fromJsonString(BoxSummary))(ci)
@@ -1205,6 +829,7 @@ describe('BoxStatus', () => {
         expect(json).not.toContain('null')
         expect(panel.latestFailure?.id).toBe(9)
         expect(panel.box.slots).toEqual({ used: 2, cap: 16 })
+        expect(panel.box.full).toBeUndefined()
       })
   )
 })

@@ -1,8 +1,8 @@
 import { Context, Effect, Layer, Schema } from 'effect'
 import type { Redacted } from 'effect'
 import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http'
-import { ApiError, ApiErrorReason, BoxHintsAnswer, EntryLog } from '../api/merges.ts'
-import type { MergeBody, MoveBody, UrgentBody } from '../api/merges.ts'
+import { ApiError, ApiErrorReason, EntryLog } from '../api/merges.ts'
+import type { MergeBody, MoveBody } from '../api/merges.ts'
 import { Status, StatusEntry, StatusQueue } from '../api/status.ts'
 import { ParityReport } from '../gate/parity.ts'
 
@@ -34,8 +34,6 @@ export type MergeQueueClientOperations = {
   readonly log: (id: string) => Effect.Effect<ReadonlyArray<string>, ClientError>
   readonly cancel: (id: string) => Effect.Effect<StatusEntry, ClientError>
   readonly move: (body: MoveBody) => Effect.Effect<StatusQueue, ClientError>
-  /** Hints a run urgent to the minter (or drops that hint). */
-  readonly urgent: (body: UrgentBody) => Effect.Effect<BoxHintsAnswer, ClientError>
   readonly parity: (id: string) => Effect.Effect<ParityReport, ClientError>
 }
 
@@ -129,7 +127,6 @@ export const makeMergeQueueClient = (settings: ClientSettings) =>
       log: id => get(`${entryPath(id)}/log`, EntryLog).pipe(Effect.map(body => body.lines)),
       cancel: id => post(`${entryPath(id)}/cancel`, {}, StatusEntry),
       move: body => post('/api/queues/move', body, StatusQueue),
-      urgent: body => post('/api/box/urgent', body, BoxHintsAnswer),
       parity: id => post(`${entryPath(id)}/parity`, {}, ParityReport)
     }
 

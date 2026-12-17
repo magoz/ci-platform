@@ -1,27 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { Option } from 'effect'
-import { listenerSlotsOf, minterOwnSlots, parseEnv } from './env.ts'
+import { parseEnv, runnerConfig } from './env.ts'
 
-describe('the minter’s own slots', () => {
-  it('reads CI_LISTENER_SLOTS as the box does: numbers and ranges, a bad part none', () => {
-    expect(listenerSlotsOf('7-16')).toEqual(Option.some([7, 8, 9, 10, 11, 12, 13, 14, 15, 16]))
-    expect(listenerSlotsOf('4-6, 9')).toEqual(Option.some([4, 5, 6, 9]))
-    expect(listenerSlotsOf('')).toEqual(Option.some([]))
+describe('config.env', () => {
+  it('reads values as the shell sources them: quoted, commented', () => {
+    const env = parseEnv(
+      ["CI_LISTENER_REPOS='acme/web acme/catalog'", 'CI_SLOTS=12', "CI_DNS='1.1.1.1'  # dns"].join(
+        '\n'
+      )
+    )
 
-    for (const bad of ['13-', '0', '20', '16-13', 'a']) {
-      expect(listenerSlotsOf(bad)).toEqual(Option.none())
-    }
+    expect(env.get('CI_LISTENER_REPOS')).toBe('acme/web acme/catalog')
+    expect(env.get('CI_SLOTS')).toBe('12')
+    expect(env.get('CI_DNS')).toBe('1.1.1.1')
   })
 
-  it('counts the slots up to CI_SLOTS the listener does not have; an unreadable split none', () => {
-    const own = (text: string) => minterOwnSlots(parseEnv(text))
+  it("gives the listener's repositories, its sets, and CI_SLOTS (16 unset, as it reads it)", () => {
+    const config = runnerConfig(
+      "CI_LISTENER_REPOS='acme/web acme/catalog bad'\nCI_LISTENER_SET_TAG=proof\nCI_SLOTS=12\n"
+    )
 
-    expect(own('CI_SLOTS=16\n')).toBe(16)
-    expect(own("CI_SLOTS=16\nCI_LISTENER_SLOTS='7-16'\n")).toBe(6)
-    // Step 4d's split: every slot the listener's.
-    expect(own("CI_SLOTS=16\nCI_LISTENER_SLOTS='1-16'\n")).toBe(0)
-    expect(own("CI_SLOTS=10\nCI_LISTENER_SLOTS='7-16'\n")).toBe(6)
-    // The box fails closed: a CI_LISTENER_SLOTS it cannot read gives the listener every slot.
-    expect(own("CI_SLOTS=16\nCI_LISTENER_SLOTS='13-'\n")).toBe(0)
+    expect(config.repos).toEqual(['acme/web', 'acme/catalog'])
+    expect(config.slots).toBe(12)
+    expect(config.labels.full).toContain('web-proof-gate')
+    expect(config.labels.light).toEqual(['web-proof-light', 'catalog-proof-light'])
+    expect(runnerConfig('').slots).toBe(16)
+    expect(runnerConfig("CI_SLOTS=''\n").slots).toBe(16)
+    expect(runnerConfig('CI_SLOTS=x\n').slots).toBe(16)
   })
 })

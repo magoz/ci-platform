@@ -1,6 +1,4 @@
 {
-  "asOf": 1796764647000,
-  "minter": "polling",
   "listener": {
     "state": "running",
     "at": 1796764660000,
@@ -11,17 +9,14 @@
       }
     ]
   },
-  "checkedAt": 1796764660000,
-  "waitingSlots": 7,
-  "order": [],
   "items": [
     {
       "kind": "run",
       "position": 1,
       "state": "admitted",
       "repo": "acme/web",
-      "id": 48161925457,
-      "url": "https://github.com/acme/web/actions/runs/48161925457",
+      "id": 48500000001,
+      "url": "https://github.com/acme/web/actions/runs/48500000001",
       "lane": "full",
       "class": "release",
       "event": "gate",
@@ -32,11 +27,15 @@
       "runningSince": 1796764200000,
       "jobs": [
         {
-          "name": "static",
-          "state": "success"
+          "name": "e2e (chromium)",
+          "state": "queued"
         },
         {
-          "name": "unit (1/3)",
+          "name": "static",
+          "state": "running"
+        },
+        {
+          "name": "unit (all)",
           "state": "running"
         }
       ],
@@ -70,7 +69,7 @@
         },
         {
           "at": 1796764500000,
-          "what": "gate run 48161925457"
+          "what": "gate run 48500000001"
         }
       ]
     },
@@ -79,77 +78,15 @@
       "position": 2,
       "state": "admitted",
       "repo": "acme/web",
-      "id": 48162926113,
-      "url": "https://github.com/acme/web/actions/runs/48162926113",
-      "lane": "light",
+      "id": 48500000003,
+      "url": "https://github.com/acme/web/actions/runs/48500000003",
+      "lane": "full",
       "class": "other",
       "event": "pull_request",
       "branch": "fix/issue-851",
       "pr": 851,
       "title": "Fix issue 851",
       "startedAt": 1796764474000,
-      "jobs": [
-        {
-          "name": "fast-static",
-          "state": "success"
-        }
-      ],
-      "status": "completed",
-      "conclusion": "success",
-      "workflow": "fast"
-    },
-    {
-      "kind": "run",
-      "position": 3,
-      "state": "admitted",
-      "repo": "acme/web",
-      "id": 48162935403,
-      "url": "https://github.com/acme/web/actions/runs/48162935403",
-      "lane": "full",
-      "class": "release",
-      "event": "gate",
-      "branch": "gate/pr-852",
-      "pr": 852,
-      "startedAt": 1796764476000,
-      "jobs": []
-    },
-    {
-      "kind": "run",
-      "position": 4,
-      "state": "admitted",
-      "repo": "acme/web",
-      "id": 48500000001,
-      "url": "https://github.com/acme/web/actions/runs/48500000001",
-      "lane": "full",
-      "class": "release",
-      "event": "other",
-      "branch": "",
-      "jobs": [
-        {
-          "name": "e2e (chromium)",
-          "state": "queued"
-        },
-        {
-          "name": "static",
-          "state": "running"
-        },
-        {
-          "name": "unit (all)",
-          "state": "running"
-        }
-      ]
-    },
-    {
-      "kind": "run",
-      "position": 5,
-      "state": "admitted",
-      "repo": "acme/web",
-      "id": 48500000003,
-      "url": "https://github.com/acme/web/actions/runs/48500000003",
-      "lane": "full",
-      "class": "other",
-      "event": "other",
-      "branch": "",
       "jobs": [
         {
           "name": "static",
@@ -163,35 +100,101 @@
           "name": "unit (all)",
           "state": "running"
         }
+      ],
+      "status": "completed",
+      "conclusion": "success",
+      "workflow": "fast"
+    },
+    {
+      "kind": "merge",
+      "position": 3,
+      "state": "waiting",
+      "repo": "acme/web",
+      "pr": 857,
+      "title": "PR 857's title",
+      "entry": "web-857-mxf6abcd",
+      "class": "urgent",
+      "lane": "full",
+      "queuedAt": 1796764000857,
+      "detail": "waits for #813's gate in acme/web",
+      "history": [
+        {
+          "at": 1796764000857,
+          "what": "queued (urgent)"
+        }
       ]
     },
     {
       "kind": "run",
-      "position": 6,
-      "state": "waiting",
+      "position": 4,
+      "state": "stalled",
       "repo": "acme/catalog",
-      "id": 48163000001,
-      "url": "https://github.com/acme/catalog/actions/runs/48163000001",
+      "id": 48150000000,
+      "url": "https://github.com/acme/catalog/actions/runs/48150000000",
       "lane": "full",
-      "class": "other",
-      "event": "pull_request",
-      "branch": "feat/layers",
-      "startedAt": 1796764502000,
-      "jobs": []
+      "class": "release",
+      "event": "gate",
+      "branch": "gate/pr-861",
+      "pr": 861,
+      "title": "PR 861's title",
+      "jobs": [],
+      "entry": "catalog-861-mxf6abcd"
     },
     {
       "kind": "run",
+      "position": 5,
+      "state": "unseen",
+      "repo": "acme/notes",
+      "id": 48170000000,
+      "url": "https://github.com/acme/notes/actions/runs/48170000000",
+      "lane": "full",
+      "class": "release",
+      "event": "gate",
+      "branch": "gate/pr-854",
+      "pr": 854,
+      "title": "PR 854's title",
+      "jobs": [],
+      "entry": "notes-854-mxf6abcd"
+    },
+    {
+      "kind": "run",
+      "position": 6,
+      "state": "stalled",
+      "repo": "acme/app",
+      "id": 48180000000,
+      "url": "https://github.com/acme/app/actions/runs/48180000000",
+      "lane": "full",
+      "class": "release",
+      "event": "gate",
+      "branch": "gate/pr-862",
+      "pr": 862,
+      "title": "PR 862's title",
+      "jobs": [],
+      "entry": "app-862-mxf6abcd"
+    },
+    {
+      "kind": "merge",
       "position": 7,
       "state": "waiting",
       "repo": "acme/web",
-      "id": 48163000002,
-      "url": "https://github.com/acme/web/actions/runs/48163000002",
-      "lane": "full",
+      "pr": 850,
+      "title": "PR 850's title",
+      "entry": "web-850-mxf6abcd",
       "class": "release",
-      "event": "push",
-      "branch": "main",
-      "startedAt": 1796764600000,
-      "jobs": []
+      "lane": "full",
+      "queuedAt": 1796764000850,
+      "detail": "waits for #813's gate in acme/web",
+      "stages": [
+        {
+          "job": "static",
+          "name": "static"
+        },
+        {
+          "job": "test",
+          "name": "test",
+          "needs": ["static"]
+        }
+      ]
     },
     {
       "kind": "run",
@@ -226,97 +229,6 @@
         {
           "name": "fast-unit",
           "state": "queued"
-        }
-      ]
-    },
-    {
-      "kind": "run",
-      "position": 10,
-      "state": "stalled",
-      "repo": "acme/catalog",
-      "id": 48150000000,
-      "url": "https://github.com/acme/catalog/actions/runs/48150000000",
-      "lane": "full",
-      "class": "release",
-      "event": "gate",
-      "branch": "gate/pr-861",
-      "pr": 861,
-      "title": "PR 861's title",
-      "jobs": [],
-      "entry": "catalog-861-mxf6abcd"
-    },
-    {
-      "kind": "run",
-      "position": 11,
-      "state": "unseen",
-      "repo": "acme/notes",
-      "id": 48170000000,
-      "url": "https://github.com/acme/notes/actions/runs/48170000000",
-      "lane": "full",
-      "class": "release",
-      "event": "gate",
-      "branch": "gate/pr-854",
-      "pr": 854,
-      "title": "PR 854's title",
-      "jobs": [],
-      "entry": "notes-854-mxf6abcd"
-    },
-    {
-      "kind": "run",
-      "position": 12,
-      "state": "stalled",
-      "repo": "acme/app",
-      "id": 48180000000,
-      "url": "https://github.com/acme/app/actions/runs/48180000000",
-      "lane": "full",
-      "class": "release",
-      "event": "gate",
-      "branch": "gate/pr-862",
-      "pr": 862,
-      "title": "PR 862's title",
-      "jobs": [],
-      "entry": "app-862-mxf6abcd"
-    },
-    {
-      "kind": "merge",
-      "position": 13,
-      "state": "waiting",
-      "repo": "acme/web",
-      "pr": 850,
-      "title": "PR 850's title",
-      "entry": "web-850-mxf6abcd",
-      "class": "release",
-      "lane": "full",
-      "queuedAt": 1796764000850,
-      "detail": "waits for #813's gate in acme/web",
-      "stages": [
-        {
-          "job": "static",
-          "name": "static"
-        },
-        {
-          "job": "test",
-          "name": "test",
-          "needs": ["static"]
-        }
-      ]
-    },
-    {
-      "kind": "merge",
-      "position": 14,
-      "state": "waiting",
-      "repo": "acme/web",
-      "pr": 857,
-      "title": "PR 857's title",
-      "entry": "web-857-mxf6abcd",
-      "class": "urgent",
-      "lane": "full",
-      "queuedAt": 1796764000857,
-      "detail": "waits for #813's gate in acme/web",
-      "history": [
-        {
-          "at": 1796764000857,
-          "what": "queued (urgent)"
         }
       ]
     }

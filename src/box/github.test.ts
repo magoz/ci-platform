@@ -3,7 +3,9 @@ import { Option } from 'effect'
 import {
   eventOf,
   failureCause,
+  jobClass,
   jobState,
+  listenerSets,
   parseAnnotations,
   parseRunList,
   prOf,
@@ -15,14 +17,14 @@ import type { BoxJob, BoxRun } from './github.ts'
 
 // Moved from Panel (`src/lib/data/panel/ci-github.test.ts`), the answers given as JSON values.
 
-const labels = { full: 'box', light: 'box-light' }
+const labels = listenerSets(['acme/web'])
 
 const job = (fields: Partial<BoxJob>): BoxJob => ({
   id: 1,
   name: 'static',
   status: 'queued',
   conclusion: null,
-  labels: ['self-hosted', 'box'],
+  labels: ['web-gate'],
   started_at: null,
   completed_at: null,
   ...fields
@@ -52,10 +54,13 @@ describe('jobs', () => {
     expect(jobState(job({ status: 'completed', conclusion: 'skipped' }))).toBe('skipped')
   })
 
-  it("a run's queue by its jobs' labels; GitHub's runners are none", () => {
+  it("a run's lane by its jobs' sets; GitHub's runners and the retired minter's are none", () => {
     expect(runClass([job({ labels: ['ubuntu-latest'] }), job({})], labels)).toBe('full')
-    expect(runClass([job({ labels: ['self-hosted', 'box-light'] })], labels)).toBe('light')
+    expect(runClass([job({ labels: ['web-tail'] })], labels)).toBe('full')
+    expect(runClass([job({ labels: ['web-light'] })], labels)).toBe('light')
     expect(runClass([job({ labels: ['ubuntu-latest'] })], labels)).toBeUndefined()
+    expect(jobClass(job({ labels: ['self-hosted', 'box'] }), labels)).toBeUndefined()
+    expect(jobClass(job({ labels: ['catalog-gate'] }), labels)).toBeUndefined()
   })
 
   it('runs since its first job on the box started (GitHub says year 1 for none)', () => {

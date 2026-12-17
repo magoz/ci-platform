@@ -300,12 +300,7 @@ describe('viewQueues', () => {
           waiting: [],
           failed: true,
           latestFailure: failure,
-          box: {
-            slots: { used: 2, cap: 16 },
-            full: { used: 1, cap: 2 },
-            light: { used: 0, cap: 1 }
-          },
-          stranded: []
+          box: { slots: { used: 2, cap: 16 } }
         },
         queue
       }

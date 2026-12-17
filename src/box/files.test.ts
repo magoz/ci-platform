@@ -1,28 +1,18 @@
 import { BunServices } from '@effect/platform-bun'
 import { describe, expect, it } from '@effect/vitest'
-import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll } from 'vitest'
 import { Effect, Option } from 'effect'
-import {
-  answerKey,
-  backoffEnd,
-  lastPoll,
-  makeBoxFiles,
-  parsePressure,
-  parseSwap,
-  steadyEtag
-} from './files.ts'
+import { makeBoxFiles, parsePressure, parseSwap } from './files.ts'
 
 // Moved from Panel (`src/lib/services/ci-files/live-layer.test.ts`), with the host's pressure.
 
 const base = mkdtempSync(join(tmpdir(), 'merge-queue-box-files-'))
 
 const paths = {
-  minterDir: join(base, 'opt'),
-  minterRuntimeDir: join(base, 'run'),
+  runnerDir: join(base, 'opt'),
   listenerRuntimeDir: join(base, 'listener'),
   tmStatusDir: join(base, 'tm'),
   proc: join(base, 'proc')
@@ -32,36 +22,7 @@ afterAll(() => rmSync(base, { recursive: true, force: true }))
 
 const files = makeBoxFiles(paths).pipe(Effect.provide(BunServices.layer))
 
-const listPath = 'repos/acme/web/actions/runs?status=queued&per_page=100&exclude_pull_requests=true'
-
 describe('BoxFiles', () => {
-  it("keys an answer as the minter does (sha256sum's first 32 hex digits)", () => {
-    const shell = execFileSync('sh', [
-      '-c',
-      'printf "%s" "$1" | sha256sum | cut -c1-32',
-      '-',
-      listPath
-    ])
-
-    expect(answerKey(listPath)).toBe(shell.toString().trim())
-  })
-
-  it("finds the minter's last poll in its call log, and its backoff's end", () => {
-    expect(lastPoll('1796724500 poll poll\n1796724501 304 runs-list\n1796724502 200 jobs\n')).toBe(
-      1_796_724_500_000
-    )
-    expect(lastPoll('1796724501 304 runs-list\n')).toBeUndefined()
-    expect(backoffEnd('1796724600 120\n')).toBe(1_796_724_600_000)
-    expect(backoffEnd('nonsense')).toBeUndefined()
-  })
-
-  it('seeds a kept body only with an ETag that did not change while the body was read', () => {
-    expect(steadyEtag(Option.some('W/"a"'), Option.some('W/"a"'))).toEqual(Option.some('W/"a"'))
-    expect(steadyEtag(Option.some('W/"a"'), Option.some('W/"b"'))).toEqual(Option.none())
-    expect(steadyEtag(Option.none(), Option.some('W/"b"'))).toEqual(Option.none())
-    expect(steadyEtag(Option.some('W/"a"'), Option.none())).toEqual(Option.none())
-  })
-
   it("reads the host's pressure and swap", () => {
     expect(
       parsePressure(
@@ -78,37 +39,27 @@ describe('BoxFiles', () => {
     expect(parseSwap('SwapTotal:       0 kB\nSwapFree:        0 kB\n')).toBeUndefined()
   })
 
-  it.live('answers nothing where no minter runs, no queue without its folder', () =>
+  it.live('answers nothing where no runner is installed, no queue without its folder', () =>
     Effect.gen(function* () {
       const box = yield* files
 
-      expect(yield* box.minter).toEqual(Option.none())
+      expect(yield* box.config).toEqual(Option.none())
+      expect(yield* box.listener).toEqual(Option.none())
       expect(yield* box.gateStatuses).toEqual(Option.none())
-      expect(yield* box.answer(listPath)).toEqual(Option.none())
       expect(yield* box.command(123)).toEqual(Option.none())
       expect(yield* box.host).toEqual({ cpu: undefined, memory: undefined, swap: undefined })
     })
   )
 
-  it.live("reads the minter's state, its kept answers, tm.sh's files, a command and pressure", () =>
+  it.live("reads config.env, the listener's queue, tm.sh's files, a command and pressure", () =>
     Effect.gen(function* () {
-      const runtime = paths.minterRuntimeDir
-
-      mkdirSync(paths.minterDir, { recursive: true })
-      mkdirSync(join(runtime, 'etag'), { recursive: true })
+      mkdirSync(paths.runnerDir, { recursive: true })
+      mkdirSync(paths.listenerRuntimeDir, { recursive: true })
       mkdirSync(paths.tmStatusDir, { recursive: true })
       mkdirSync(join(paths.proc, '42'), { recursive: true })
       mkdirSync(join(paths.proc, 'pressure'), { recursive: true })
-      writeFileSync(join(paths.minterDir, 'config.env'), 'CI_SLOTS=16\n')
-      writeFileSync(join(runtime, 'admitted.json'), '[]\n')
-      writeFileSync(join(runtime, 'full-runs'), '2\n')
-      writeFileSync(
-        join(runtime, 'api.log'),
-        `${'1796724000 304 jobs\n'.repeat(2000)}1796724500 poll poll\n1796724501 304 runs-list\n`
-      )
-      writeFileSync(join(runtime, 'etag', `${answerKey(listPath)}.body`), '{"x":1}')
-      writeFileSync(join(runtime, 'etag', `${answerKey(listPath)}.etag`), 'W/"e1"\n')
-      writeFileSync(join(runtime, 'backoff'), '1796724600 60\n')
+      writeFileSync(join(paths.runnerDir, 'config.env'), 'CI_SLOTS=16\n')
+      writeFileSync(join(paths.listenerRuntimeDir, 'queue.json'), '{"version":2}')
       writeFileSync(join(paths.tmStatusDir, 'pr-820.json'), '{"pr":820}')
       // A status file on its way in, and anything else there, are not read.
       writeFileSync(join(paths.tmStatusDir, '.pr-821.json.77'), '{"pr":821}')
@@ -121,17 +72,8 @@ describe('BoxFiles', () => {
 
       const box = yield* files
 
-      expect(yield* box.minter).toEqual(
-        Option.some({
-          config: 'CI_SLOTS=16\n',
-          admitted: '[]\n',
-          skipped: '[]',
-          fullRuns: '2\n',
-          polledAt: 1_796_724_500_000,
-          backoffUntil: 1_796_724_600_000
-        })
-      )
-      expect(yield* box.answer(listPath)).toEqual(Option.some({ body: { x: 1 }, etag: 'W/"e1"' }))
+      expect(yield* box.config).toEqual(Option.some('CI_SLOTS=16\n'))
+      expect(yield* box.listener).toEqual(Option.some('{"version":2}'))
       expect(yield* box.gateStatuses).toEqual(Option.some(['{"pr":820}']))
 
       // tm.sh retired: the folder is not read, its files there or not.

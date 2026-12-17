@@ -19,7 +19,7 @@ export const CiJobState = Schema.Literals([
 
 export type CiJobState = typeof CiJobState.Type
 
-/** One job of a run on the box (its `runs-on` names the minter's full or light label). */
+/** One job of a run on the box (its `runs-on` names one of the listener's scale sets). */
 export const CiJob = Schema.Struct({ name: Schema.String, state: CiJobState })
 
 export type CiJob = typeof CiJob.Type
@@ -32,7 +32,7 @@ export const CiEvent = Schema.Literals(['pull_request', 'push', 'gate', 'dispatc
 
 export type CiEvent = typeof CiEvent.Type
 
-/** The minter's two queues: full runs and light ones. */
+/** A run's lane: light when every job of it on the box is a light one, else full. */
 export const CiClass = Schema.Literals(['full', 'light'])
 
 export type CiClass = typeof CiClass.Type
@@ -52,7 +52,7 @@ export const WorkflowStage = Schema.Struct({
 
 export type WorkflowStage = typeof WorkflowStage.Type
 
-/** A run of one of the minter's repositories, admitted or waiting. */
+/** A run the listener holds: admitted (a job of it has a runner) or waiting. */
 export const CiRun = Schema.Struct({
   denial: Schema.optionalKey(Schema.String),
   /** `owner/name`. */
@@ -68,7 +68,7 @@ export const CiRun = Schema.Struct({
   /** GitHub's title for it: the pull request's or the head commit's (the gate's: its PR's). */
   title: Schema.String,
   class: CiClass,
-  /** When it started on GitHub, epoch ms: its place in the admission's queue. */
+  /** When it started on GitHub, epoch ms. */
   startedAt: Schema.Number,
   /** When its first job on the box started, epoch ms; absent while none has. */
   runningSince: Schema.optionalKey(Schema.Number),
@@ -146,9 +146,9 @@ export const CiListenerBudgets = Schema.Struct({
 export type CiListenerBudgets = typeof CiListenerBudgets.Type
 
 /**
- * The machine as the minter sees it: slots running a job out of `CI_SLOTS`, the full and light
- * runs admitted out of their caps, the CPU and memory pressure and swap in use (each absent when
- * unreadable).
+ * The machine: the slots holding one of the listener's runners out of `CI_SLOTS`, the listener's
+ * classes against their budgets while it runs, the CPU and memory pressure and swap in use (each
+ * absent when unreadable).
  */
 export const CiBox = Schema.Struct({
   history: Schema.optionalKey(
@@ -160,11 +160,6 @@ export const CiBox = Schema.Struct({
     })
   ),
   slots: CiCount,
-  /** The minter's full and light runs against its caps (zero caps once it has no slots). */
-  full: CiCount,
-  light: CiCount,
-  /** The slots the minter answers (`config.env`); 0 from box step 4d's split. */
-  minterSlots: Schema.optionalKey(Schema.Number),
   /** The listener's classes against their budgets, while it runs. */
   listener: Schema.optionalKey(CiListenerBudgets),
   cpu: Schema.optionalKey(CiPressure),
@@ -174,31 +169,18 @@ export const CiBox = Schema.Struct({
 
 export type CiBox = typeof CiBox.Type
 
-/** A run the minter holds, by repository and id. */
-export const CiRunKey = Schema.Struct({ repo: Schema.String, id: Schema.Number })
-
-export type CiRunKey = typeof CiRunKey.Type
-
-/** The box's CI now; absent from the status where no minter runs. */
+/** The box's CI now; absent from the status where no runner is installed (no `config.env`). */
 export const BoxSummary = Schema.Struct({
   /** When it was read, epoch ms. */
   at: Schema.Number,
-  /** The minter's last look at GitHub, epoch ms (its answers are what this shows). */
-  polledAt: Schema.optionalKey(Schema.Number),
-  /** The admitted runs, oldest first. */
+  /** The listener's admitted runs, oldest first. */
   running: Schema.Array(CiRun),
-  /** The runs waiting for admission, oldest first. */
+  /** Its waiting runs, in its order (gate runs first). */
   waiting: Schema.Array(CiRun),
   /** The latest finished box run failed (a cancelled one counts as neither). */
   failed: Schema.Boolean,
   latestFailure: Schema.optionalKey(CiFailure),
-  box: CiBox,
-  /**
-   * Admitted runs of a repository the minter no longer mints for (renamed, dropped from
-   * `CI_REPOS`): each holds a slot no runner will use. `merge-queue` reports them; the minter drops
-   * them.
-   */
-  stranded: Schema.Array(CiRunKey)
+  box: CiBox
 })
 
 export type BoxSummary = typeof BoxSummary.Type

@@ -21,12 +21,6 @@ export type GitHubRequest = {
   readonly body?: Schema.Json | undefined
   /** Statuses besides 2xx that are an answer, not a failure (a 404 that means "not set"). */
   readonly accept?: ReadonlyArray<number> | undefined
-  /**
-   * A GET's answer known from elsewhere (the minter's ETag cache), asked with as if kept, when
-   * `merge-queue` keeps none for the path: an unchanged answer is then a free 304 from the first
-   * read.
-   */
-  readonly seed?: { readonly etag: string; readonly body: Schema.Json } | undefined
 }
 
 /** GitHub's answer: its status, and its JSON body when it had one. */
@@ -54,7 +48,7 @@ export type GitHubTransportOperations = {
 /**
  * GitHub's REST API, as `merge-queue` calls it: authenticated with the owner's token
  * (`GitHubToken`), every GET conditional on the ETag of its last answer (a 304 costs no quota), and
- * held back while the owner's quota is near its floor (it is shared with the minter and Panel),
+ * held back while the owner's quota is near its floor (it is shared with the listener and Panel),
  * after GitHub asks for a backoff, or once `merge-queue`'s own hourly budget is spent.
  */
 export class GitHubTransport extends Context.Service<GitHubTransport, GitHubTransportOperations>()(
@@ -202,13 +196,7 @@ export const makeGitHubTransport = (config: GitHubTransportConfig) =>
               return [{ admitted: false, error }, fresh]
             }
 
-            const seeded =
-              call.seed === undefined
-                ? undefined
-                : { etag: call.seed.etag, body: Option.some(call.seed.body) }
-
-            const cached =
-              call.method === 'GET' ? (fresh.etags.get(call.path) ?? seeded) : undefined
+            const cached = call.method === 'GET' ? fresh.etags.get(call.path) : undefined
 
             return [
               { admitted: true, cached },

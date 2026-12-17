@@ -12,9 +12,8 @@ import { RepoName } from '../github/types.ts'
  * - `merge-queue queue move <repo> <pr> --first` moves an entry to the front of its lane;
  *   `--after <pr>` places it right behind another waiting entry of the same lane (to cross lanes,
  *   change the lane: `--urgent`).
- * - The box's order is the minter's (`docs/adr/0002-one-box-queue.md`): this queue says which
- *   merge gates next in its repository, the minter when its run gets the machine. An urgent
- *   merge's gate reaches it as a hint (`src/box/hints.ts`), not through `boxPriority`.
+ * - This queue says which merge gates next in its repository; the box's listener decides when
+ *   its run gets the machine (gate runs ahead of other runs).
  */
 export const QueueLane = Schema.Literals(['urgent', 'normal'])
 
@@ -26,7 +25,7 @@ export const QueuedEntry = Schema.Struct({
   pr: Schema.Int,
   lane: QueueLane,
   enqueuedAt: Schema.Number,
-  /** Unused, always null: the minter's classes come from hints, not from here (ADR 0002). */
+  /** Unused, always null: kept so stored entries still read. */
   boxPriority: Schema.NullOr(Schema.String)
 })
 

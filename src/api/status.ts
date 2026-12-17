@@ -137,12 +137,12 @@ export const Status = Schema.Struct({
   updatedAt: Schema.Number,
   github: GitHubStatus,
   queues: Schema.Array(StatusQueue),
-  /** The box's CI; absent where no minter runs. */
+  /** The box's CI; absent where no runner is installed. */
   box: Schema.optionalKey(BoxSummary),
   /**
-   * The one box queue (the minter's order, `merge-queue`'s merges placed in it):
-   * `src/api/queue.ts`. Absent where no minter runs. `box.running` and `box.waiting` stay while
-   * clients move to it.
+   * The one box queue (the listener's order, `merge-queue`'s merges placed in it):
+   * `src/api/queue.ts`. Absent where the listener never wrote its queue. `box.running` and
+   * `box.waiting` stay while clients move to it.
    */
   queue: Schema.optionalKey(BoxQueue)
 })

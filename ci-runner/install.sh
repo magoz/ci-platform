@@ -230,6 +230,12 @@ case $MODE in
     for timer in "${ACME_TIMERS[@]}"; do
       systemctl --user is-active --quiet "$timer" && ok "$timer active" || bad "$timer not active"
     done
+    # Its last run failed (a clone or a fetch): the mirrors may be stale until the next one passes.
+    if systemctl --user is-failed --quiet ci-runner-mirror.service; then
+      bad 'ci-runner-mirror.service failed its last run (journalctl --user -u ci-runner-mirror)'
+    else
+      ok 'ci-runner-mirror.service passed its last run'
+    fi
     ((problems == 0)) || exit 1
     ;;
 
