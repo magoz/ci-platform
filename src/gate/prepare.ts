@@ -1,6 +1,8 @@
 import { Effect, Option, Schema } from 'effect'
 import { Git, MergeTree } from '../git/git.ts'
 import { GitHub } from '../github/api.ts'
+import { GitHubRequestFailed } from '../github/errors.ts'
+import type { GitHubError } from '../github/errors.ts'
 import type { PullRequest, Sha, StatusDescription } from '../github/types.ts'
 import { isCiDefinitionPath, readRepoConfig } from './config.ts'
 import type { RepoConfig } from './config.ts'
@@ -36,6 +38,20 @@ const packageKeys = (dir: string, rev: string, keys: ReadonlyArray<string>) =>
       Option.getOrElse(() => '')
     )
   })
+
+/** GitHub's 403 message for a feature the repository's plan lacks. */
+const planLimit = /Upgrade to GitHub Pro|make this repository public/iu
+
+/**
+ * GitHub's answer for a branch's rules on a plan without rulesets: a private repository of a free
+ * organization or account answers 403 saying so ("Upgrade to GitHub Pro or make this repository
+ * public…"), and 404 where the feature is not there at all. Either is no rules, so no extra
+ * required checks (the owner's call for such a repository: queued without enforcement). Any other
+ * 403 ("Resource not accessible by integration") and any other failure still fail the gate.
+ */
+export const isNoRulesets = (error: GitHubError): error is GitHubRequestFailed =>
+  error instanceof GitHubRequestFailed &&
+  (error.status === 404 || (error.status === 403 && planLimit.test(error.message)))
 
 /**
  * The request checked, the pull request read, and the exact merge built (no worktree): the review
@@ -172,7 +188,18 @@ export const prepare = (request: GateRequest) =>
 
     // The base's other required checks (beyond the gate's statuses and review): one red on the head
     // refuses now, before a gate run is spent; the pending ones are waited for before the landing.
-    const rules = yield* github.requiredChecks(request.repo, config.base)
+    const noRulesets = (error: GitHubRequestFailed) => {
+      const said = `${config.base}'s rules cannot be read (${error.status}: ${error.message}):`
+
+      return journal
+        .log(`${said} this plan has no rulesets, so no extra required checks`)
+        .pipe(Effect.as([]))
+    }
+
+    const rules = yield* github
+      .requiredChecks(request.repo, config.base)
+      .pipe(Effect.catchIf(isNoRulesets, noRulesets))
+
     const extras = mode === 'exclusive' ? extraRequired(config, rules) : rules
 
     if (extras.length > 0) {

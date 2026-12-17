@@ -156,7 +156,16 @@ describe('GitHubTransport', () => {
           300_000
         ],
         [{ status: 429, body: { message: 'Too many' }, headers: { 'retry-after': '30' } }, 30_000],
-        [{ status: 403, body: { message: 'You have exceeded a secondary rate limit' } }, 60_000]
+        [{ status: 403, body: { message: 'You have exceeded a secondary rate limit' } }, 60_000],
+        // The old abuse detection: a 403 with a retry-after, its message naming no rate limit.
+        [
+          {
+            status: 403,
+            body: { message: 'You have triggered an abuse detection mechanism.' },
+            headers: { 'retry-after': '45' }
+          },
+          45_000
+        ]
       ] as const) {
         const { transport, requests } = yield* setup(ok(answer))
 
@@ -169,6 +178,31 @@ describe('GitHubTransport', () => {
         expect((yield* requests).length).toBe(1)
       }
     })
+  )
+
+  it.effect(
+    'fails a 403 that is no limit (no retry-after, quota left) on its own, holding nothing',
+    () =>
+      Effect.gen(function* () {
+        const { transport, requests } = yield* setup({
+          [`GET ${path}`]: [
+            {
+              status: 403,
+              body: { message: 'Resource not accessible by integration' },
+              headers: { 'x-ratelimit-remaining': '4000' }
+            },
+            { status: 200, body: { number: 5 } }
+          ]
+        })
+
+        const refused = yield* Effect.flip(transport.request(get))
+
+        assert(refused instanceof GitHubRequestFailed, 'a plain refusal')
+        expect(refused.status).toBe(403)
+        // Nothing held back: the next request goes out at once.
+        expect(yield* transport.request(get)).toMatchObject({ status: 200 })
+        expect((yield* requests).length).toBe(2)
+      })
   )
 
   it.effect("stops at merge-queue's own hourly budget, and starts again the next hour", () =>

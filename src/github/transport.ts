@@ -308,10 +308,14 @@ export const makeGitHubTransport = (config: GitHubTransportConfig) =>
           Option.getOrElse(() => '')
         )
 
+        // A 403 is a limit when it says so: the quota spent, "rate limit" in its message, or a
+        // `retry-after` (GitHub's abuse detection, whose message need not name a rate limit).
         const limited =
           response.status === 429 ||
           (response.status === 403 &&
-            (Option.contains(remaining, 0) || /rate limit/iu.test(message)))
+            (Option.contains(remaining, 0) ||
+              /rate limit/iu.test(message) ||
+              Option.isSome(retryAfter)))
 
         const etag = Headers.get(response.headers, 'etag')
 
