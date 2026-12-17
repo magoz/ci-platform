@@ -187,29 +187,23 @@ export const cancelConfirmed = (repo: RepoName, id: number, dispatchedAt?: numbe
   })
 
 /**
- * The box's labels: the listener's heavy scale sets (`sets`: `<repo>-gate`, `<repo>-normal`), each
- * of which a job names alone (box `ci-runner.md`, § The listener), and the retired minter's runner
- * labels, a full run's and the light lane's (`full`, `light`: nothing serves them now).
+ * The box's labels for a repository: the listener's heavy scale sets (`sets`: `<repo>-gate`,
+ * `<repo>-normal`) and all four of its sets (`listenerSets`: `-gate`, `-normal`, `-tail`,
+ * `-light`), each of which a job names alone (box `ci-runner.md`, § The listener).
  */
 export type RunnerLabels = {
-  readonly full: string
-  readonly light: string
-  readonly sets?: ReadonlyArray<string>
-  /** Every scale set of the repository's, one a class (`-gate`, `-normal`, `-tail`, `-light`). */
-  readonly listenerSets?: ReadonlyArray<string>
+  readonly sets: ReadonlyArray<string>
+  readonly listenerSets: ReadonlyArray<string>
 }
 
 /**
- * A repository's labels for its gate: its heavy scale sets, and its config's retired minter labels.
- * The listener names its sets after the repository and its `CI_LISTENER_SET_TAG` (`acme/web`:
- * `web-gate`, `web-normal`; tagged `proof`, `web-proof-gate`); a job's `runs-on` names one of them
- * while the repository sends its runs there (`BOX_POOL=listener`).
+ * A repository's labels for its gate. The listener names its sets after the repository and its
+ * `CI_LISTENER_SET_TAG` (`acme/web`: `web-gate`, `web-normal`; tagged `proof`, `web-proof-gate`).
  */
-export const labelsFor = (labels: RunnerLabels, repo: string, tag = ''): RunnerLabels => {
+export const labelsFor = (repo: string, tag = ''): RunnerLabels => {
   const name = [repo.slice(repo.indexOf('/') + 1), ...(tag === '' ? [] : [tag])].join('-')
 
   return {
-    ...labels,
     sets: [`${name}-gate`, `${name}-normal`],
     listenerSets: ['gate', 'normal', 'tail', 'light'].map(each => `${name}-${each}`)
   }
@@ -223,11 +217,10 @@ export const setTagOf = (env: { readonly listenerSetTag?: Effect.Effect<string> 
 const notStarted = new Set(['queued', 'waiting', 'pending', 'requested'])
 
 /**
- * When the machine admitted the run: the first start of a heavy job (a listener's heavy set,
- * `web-gate`, `web-normal`; or the retired minter's demand label, not its light lane's) that a
- * runner took. A light job starts at once, and so does a listener's tail job once its needs are
- * met; a skipped one never runs; a queued one carries its queueing time as `started_at` (web's #789
- * read "admitted after 1s" while every full job still queued).
+ * When the machine admitted the run: the first start of a job on a heavy scale set (`web-gate`,
+ * `web-normal`) that a runner took. A light job starts at once, and so does a tail job once its
+ * needs are met; a skipped one never runs; a queued one carries its queueing time as `started_at`
+ * (web's #789 read "admitted after 1s" while every full job still queued).
  */
 export const admittedAt = (jobs: ReadonlyArray<Job>, labels: RunnerLabels) =>
   Option.fromNullishOr(
@@ -236,9 +229,7 @@ export const admittedAt = (jobs: ReadonlyArray<Job>, labels: RunnerLabels) =>
         job =>
           job.conclusion !== 'skipped' &&
           !notStarted.has(job.status) &&
-          (job.labels.includes(labels.full) ||
-            (labels.sets ?? []).some(set => job.labels.includes(set))) &&
-          !job.labels.includes(labels.light)
+          labels.sets.some(set => job.labels.includes(set))
       )
       .flatMap(job => (job.started_at === null ? [] : [Date.parse(job.started_at)]))
       .toSorted((left, right) => left - right)[0]
@@ -246,22 +237,14 @@ export const admittedAt = (jobs: ReadonlyArray<Job>, labels: RunnerLabels) =>
 
 /**
  * Where a run's machine jobs ask to run, from their own labels (fixed when GitHub queued them): a
- * job naming any of the listener's sets (`<repo>-gate`, `-normal`, `-tail`, `-light`) is the
- * listener's; one naming the retired minter's labels (a full run's or the light lane's) is
- * `minter`, which nothing serves (its gate stalls, said as such); none while no machine job is
- * listed. The repository's `BOX_POOL` at the run's creation decided it.
+ * job naming any of the repository's scale sets makes it the listener's; none while no such job is
+ * listed (all on GitHub's runners, or none yet). Stored entries may still say `minter` (the
+ * retired minter's labels, before ci 0.1.5); nothing says it now.
  */
-export const poolOf = (
-  jobs: ReadonlyArray<Job>,
-  labels: RunnerLabels
-): Option.Option<'listener' | 'minter'> =>
-  jobs.some(job =>
-    [...(labels.listenerSets ?? []), ...(labels.sets ?? [])].some(set => job.labels.includes(set))
-  )
+export const poolOf = (jobs: ReadonlyArray<Job>, labels: RunnerLabels): Option.Option<'listener'> =>
+  jobs.some(job => labels.listenerSets.some(set => job.labels.includes(set)))
     ? Option.some('listener')
-    : jobs.some(job => job.labels.includes(labels.full) || job.labels.includes(labels.light))
-      ? Option.some('minter')
-      : Option.none()
+    : Option.none()
 
 export type WaitLimits = {
   readonly stage: GateStage
@@ -279,7 +262,7 @@ export type WaitLimits = {
   /** Told the admission once it is seen (the gate records it). */
   readonly onAdmitted: (at: number) => Effect.Effect<void>
   /** Told the run's pool (`poolOf`) once its jobs say it (the gate records it); none: not told. */
-  readonly onPool?: ((pool: 'listener' | 'minter') => Effect.Effect<void>) | undefined
+  readonly onPool?: ((pool: 'listener') => Effect.Effect<void>) | undefined
 }
 
 const overdueMessage = (
@@ -338,7 +321,7 @@ export const waitForRun = (repo: RepoName, id: number, limits: WaitLimits) =>
     const journal = yield* Journal
     const { timings, denial } = yield* GateEnv
     let admitted = Option.none<number>()
-    let pool = Option.none<'listener' | 'minter'>()
+    let pool = Option.none<'listener'>()
     let seen = false
     let saidNotYet = false
 

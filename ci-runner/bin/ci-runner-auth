@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared by the minter, day report and install.sh. Match the listener's tokenDir and ReadToken.
+# Shared by the day report and install.sh. Match the listener's tokenDir and ReadToken.
 APP_TOKEN_DIR=${CI_APP_TOKEN_DIR:-/run/ci-runner-app}
 GH=${CI_RUNNER_GH:-gh}
 

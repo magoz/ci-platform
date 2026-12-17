@@ -56,9 +56,13 @@ App administration write access and mirror SSH access before committing and upgr
 The operator's timers keep the slots' inputs fresh. `ci-runner-mirror.timer` clones or fetches
 each repository's read-only mirror every 30 seconds over the operator's SSH access. A failed
 fetch fails the run, and `ci runner doctor` flags a mirror not fetched for 10 minutes.
-`ci-runner-tools.timer` prewarms Node and pnpm daily. The minter still runs both on its own
-cadence through the same scripts and locks; a mirror fetched in the last 20 seconds is skipped.
-`ci runner logs` includes both services.
+`ci-runner-tools.timer` prewarms Node and pnpm daily. A mirror fetched in the last 20 seconds is
+skipped. `ci runner logs` includes both services.
+
+The listener answers every slot. The minter that answered slots before ci 0.1.5 is retired:
+`ci runner upgrade` stops it and removes its unit and script, and `ci runner doctor` fails while
+any of them remains. Keep the CLI at the service's release (`pnpm add -g @magoz/ci@<version>`):
+an older CLI that cannot read a newer service's answer says so and names that command.
 
 From a verified, clean Linux checkout run `ci-runner/release.sh`. Publish the CLI, runtime
 tar and checksums from dist under the printed release tag. The host pins both commit and

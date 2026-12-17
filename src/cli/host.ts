@@ -26,12 +26,7 @@ const invoke = (program: string, args: ReadonlyArray<string>) =>
  * The operator's services `ci runner logs` reads (`ci-runner/units/operator`). The mirror's start
  * and finish lines stay out of the journal (its unit's `LogLevelMax`): they never fill the 100.
  */
-export const runnerLogUnits = [
-  'box-listener',
-  'ci-runner-mint',
-  'ci-runner-mirror',
-  'ci-runner-tools'
-] as const
+export const runnerLogUnits = ['box-listener', 'ci-runner-mirror', 'ci-runner-tools'] as const
 
 export const runnerLogsArgs: ReadonlyArray<string> = [
   '--user',

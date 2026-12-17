@@ -41,11 +41,6 @@ export const RepoConfig = Schema.Struct({
     Schema.Struct({ job: Schema.String, smokeStep: Schema.NullOr(Schema.String) })
   ),
   /**
-   * The retired minter's runner labels (box's `CI_DEMAND_LABEL`, `CI_LIGHT_LABEL`): nothing serves
-   * them now; a gate run whose jobs ask for them stalls, said as such (`poolOf`).
-   */
-  runnerLabels: Schema.Struct({ full: Schema.String, light: Schema.String }),
-  /**
    * Its quarantine (`src/gate/quarantine.ts`), when it has one (opt-in: none by default, never
    * computed): the artifact its trusted runs publish the list as (`quarantine-list`), and the
    * repository variable naming more trusted branches than the base (`QUARANTINE_BRANCHES`, or
@@ -75,7 +70,6 @@ export const defaultRepoConfig: RepoConfig = {
     packageJsonKeys: ['scripts', 'packageManager']
   },
   deploy: { job: 'deploy-production', smokeStep: 'Smoke check' },
-  runnerLabels: { full: 'box', light: 'box-light' },
   quarantine: null
 }
 
@@ -87,6 +81,12 @@ const decodeFile = Schema.decodeUnknownEffect(Schema.fromJsonString(RepoConfigFi
 const decodeConfig = Schema.decodeUnknownEffect(RepoConfig)
 
 const knownKeys = new Set(Object.keys(RepoConfig.fields))
+
+/**
+ * Keys a file may still carry from before, ignored: `runnerLabels` (the retired minter's labels,
+ * until ci 0.1.5).
+ */
+const retiredKeys = new Set(['runnerLabels'])
 
 export class RepoConfigInvalid extends Schema.TaggedError<RepoConfigInvalid>()(
   'RepoConfigInvalid',
@@ -110,7 +110,7 @@ export const readRepoConfig = (dir: string, rev: string) =>
     )
 
     // A key `merge-queue` does not know is a typo, not a setting to ignore.
-    const unknown = Object.keys(written).filter(key => !knownKeys.has(key))
+    const unknown = Object.keys(written).filter(key => !knownKeys.has(key) && !retiredKeys.has(key))
 
     if (unknown.length > 0) {
       return yield* new RepoConfigInvalid({
@@ -118,7 +118,11 @@ export const readRepoConfig = (dir: string, rev: string) =>
       })
     }
 
-    return yield* decodeConfig({ ...defaultRepoConfig, ...written }).pipe(
+    const current = Object.fromEntries(
+      Object.entries(written).filter(([key]) => !retiredKeys.has(key))
+    )
+
+    return yield* decodeConfig({ ...defaultRepoConfig, ...current }).pipe(
       Effect.mapError(
         error => new RepoConfigInvalid({ message: `${configPath}: ${error.message}` })
       )

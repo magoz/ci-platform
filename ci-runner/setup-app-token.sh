@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The minter's GitHub App token service (ci-runner.md § The minter's GitHub App), root's part:
+# The listener's GitHub App token service (ci-runner.md § The GitHub App), root's part:
 #
 #   sudo ci-runner/setup-app-token.sh [organization]
 #
@@ -36,7 +36,7 @@ if (( $# )); then
   OUT+=/owners/$org
 fi
 
-[[ -f $KEY ]] || die "no $KEY (the App's private key: ci-runner.md § The minter's GitHub App)"
+[[ -f $KEY ]] || die "no $KEY (the App's private key: ci-runner.md § The GitHub App)"
 [[ $(stat -c '%u %g %a' "$KEY") == '0 0 600' ]] || die "$KEY must be root:root 0600"
 openssl pkey -in "$KEY" -noout 2>/dev/null || die "$KEY is not a private key"
 [[ -f $CONF ]] || die "no $CONF (APP_ID=<number>, INSTALLATION_ID=<number>)"

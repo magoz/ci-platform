@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# The minter's GitHub token (ci-runner.md § The minter's GitHub App), root's
-# `ci-runner-app-token.service`, every 20 minutes (its timer): a one-hour installation token of the
-# owner's GitHub App for the box, minted with the App's private key, which only root reads
-# (/etc/ci-runner/github-app.pem, handed to this service as a credential, LoadCredential). The token
-# goes to RUNTIME_DIRECTORY/token (/run/ci-runner-app), readable by the minter's user alone (operator,
-# 0400), with its expiry beside it (`expires`, unix time). The minter's GitHub calls then count
-# against the App installation's own rate limit, not the owner's (shared with every agent).
+# The listener's GitHub token (ci-runner.md § The GitHub App), root's `ci-runner-app-token.service`,
+# every 20 minutes (its timer): a one-hour installation token of the owner's GitHub App for the box,
+# minted with the App's private key, which only root reads (/etc/ci-runner/github-app.pem, handed to
+# this service as a credential, LoadCredential). The token goes to RUNTIME_DIRECTORY/token
+# (/run/ci-runner-app), readable by the listener's user alone (operator, 0400), with its expiry
+# beside it (`expires`, unix time). The listener's GitHub calls then count against the App
+# installation's own rate limit, not the owner's (shared with every agent).
 #
 # The key never leaves this process and is never printed; the JWT it signs (valid 9 minutes) goes to
 # curl on stdin, never on a command line; the token is never printed or logged. The App's two ids
 # come from /etc/ci-runner/github-app.conf (root's: `APP_ID=<number>`, `INSTALLATION_ID=<number>`),
-# read by pattern, never sourced. The token asks for no more than the minter needs: Actions read
+# read by pattern, never sourced. The token asks for no more than the listener needs: Actions read
 # (runs, jobs), Administration write (self-hosted runners: list, delete, JIT configs), Metadata read.
 set -euo pipefail
 
@@ -64,7 +64,7 @@ unset response
 [[ $token =~ ^ghs_[A-Za-z0-9_.-]+$ ]] || die 'unexpected answer: no installation token'
 expires=$(date -d "$expires_at" +%s 2>/dev/null) || die "unexpected expiry: $expires_at"
 
-# Written whole, then renamed into place: the minter never reads half a token.
+# Written whole, then renamed into place: the listener never reads half a token.
 tmp=$(mktemp "$OUT/.token.XXXXXX")
 printf '%s\n' "$token" >"$tmp"
 unset token

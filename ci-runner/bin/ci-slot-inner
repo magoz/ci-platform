@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Inside a slot's namespaces (ci-slot starts it under RootlessKit): root of a user namespace that
 # maps root to ci and 65536 uids to ci's subordinate range, so on Box everything here is ci.
-#   1. a one-use runner config from the owner's minter (ci holds no GitHub credential); the answer
+#   1. a one-use runner config from the owner's listener (ci holds no GitHub credential); the answer
 #      names the job's repository, one of CI_REPOS (ci-runner.md § Several repositories)
 #   2. this repository's directory in the slot (runner, HOME, tool cache, Docker data, /tmp): wipe
 #      what its last job left (images stay as a cache)
@@ -27,7 +27,7 @@ read -r -a repos <<<"${CI_REPOS:-${CI_REPO:-}}"
 
 log() { printf 'slot %s: %s\n' "$slot" "$*"; }
 
-# The repository's name in paths and settings (operator/web → operator__web), as the minter has it.
+# The repository's name in paths and settings (operator/web → operator__web).
 repo_key() {
   local key=${1//\//__}
   printf '%s\n' "${key//[^A-Za-z0-9_]/_}"
@@ -73,10 +73,10 @@ if [[ $# == 3 && $2 =~ ^[0-9a-f]{32}$ && $3 =~ ^[0-9]+$ ]]; then
   unset PRIVATE_SCRIPT
   exec 8<&0 </dev/null
 else
-# 1. Ask the minter (the operator's ci-runner-mint.service) for a one-use config: write a nonce, wait for
-# the answer that carries it, the config and the repository. The minter answers only when a job of
-# an admitted run waits (ci-runner.md § One full run at a time), so this can wait long. A new
-# config.env meanwhile (an apply, a drain) withdraws the request and starts the slot over with it.
+# 1. Ask the listener (the operator's box-listener.service) for a one-use config: write a nonce,
+# wait for the answer that carries it, the config and the repository. The listener answers only
+# when a job waits within its class's budget (ci-runner.md § The listener), so this can wait long.
+# A new config.env meanwhile (an apply, a drain) withdraws the request and starts the slot over.
 nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 request=$SPOOL/requests/slot-$slot
 answer=$SPOOL/jit/slot-$slot
@@ -98,7 +98,7 @@ read_answer() {
 until read_answer; do
   if [[ $(stat -c %Y "$CI_RUNNER_DIR/config.env") != "$config_time" ]]; then
     rm -f "$request"
-    # The minter may have answered just before the request went.
+    # The listener may have answered just before the request went.
     read_answer && break
     log 'config.env changed while waiting: starting over'
     exit 0
@@ -112,10 +112,10 @@ fi
 known=0
 for candidate in "${repos[@]}"; do [[ $candidate == "$repo" ]] && known=1; done
 [[ $known == 1 && $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
-  { log "the minter named a repository not in CI_REPOS: $repo"; exit 1; }
+  { log "the listener named a repository not in CI_REPOS: $repo"; exit 1; }
 key=$(repo_key "$repo")
 log "runner config for $repo"
-# Picked up: the minter deletes the answer at once, and the spool (every slot's requests and
+# Picked up: the listener deletes the answer at once, and the spool (every slot's requests and
 # answers, readable to group ci, the job user's group 0) is hidden from this slot's job behind an
 # empty read-only tmpfs, so no job can take another slot's one-use config and run its job first.
 # Not against the slot's Docker (namespace root: ci-runner.md § Trust).

@@ -111,7 +111,7 @@ export const watchDeploy = (
       since,
       queueCap: Option.none(),
       runCap: env.timings.deployCap,
-      labels: labelsFor(config.runnerLabels, repo, yield* setTagOf(env)),
+      labels: labelsFor(repo, yield* setTagOf(env)),
       cancelOnTimeout: false,
       onAdmitted: () => Effect.void
     }).pipe(

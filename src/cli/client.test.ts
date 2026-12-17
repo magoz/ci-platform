@@ -19,7 +19,10 @@ import {
   MergeQueueClient,
   ServiceRefused,
   ServiceUnreachable,
-  makeMergeQueueClient
+  ServiceVersionMismatch,
+  makeMergeQueueClient,
+  olderOf,
+  packagePart
 } from './client.ts'
 import { waitFor } from './client-commands.ts'
 import { exitCodeOf, formatStatus } from './format.ts'
@@ -127,7 +130,8 @@ const service = (given: Effect.Effect<Redacted.Redacted<string>, ServiceUnreacha
     const client = yield* makeMergeQueueClient({
       port,
       configFile: 'config.json',
-      token: given
+      token: given,
+      version: '1.0.0'
     }).pipe(Effect.provideService(HttpClient.HttpClient, http))
 
     return {
@@ -255,7 +259,8 @@ describe('the CLI client', () => {
       const down = yield* makeMergeQueueClient({
         port: 1,
         configFile: '/home/x/.config/merge-queue/config.json',
-        token: Effect.succeed(Redacted.make(token))
+        token: Effect.succeed(Redacted.make(token)),
+        version: '1.0.0'
       }).pipe(
         Effect.provideService(
           HttpClient.HttpClient,
@@ -280,4 +285,87 @@ describe('the CLI client', () => {
       )
     })
   )
+
+  it.live(
+    'says a CLI older than the service so, with the upgrade, when it cannot read an answer',
+    () =>
+      Effect.gen(function* () {
+        // A service whose status this CLI cannot read (a newer one's wire), and its health.
+        const answering = (version: string) =>
+          HttpClient.make((request, url) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                url.pathname === '/api/health'
+                  ? Response.json({ ok: true, version })
+                  : Response.json({ version, queues: 'not a list' })
+              )
+            )
+          )
+
+        const client = (cli: string, service: string) =>
+          makeMergeQueueClient({
+            port: 8321,
+            configFile: 'config.json',
+            token: Effect.succeed(Redacted.make(token)),
+            version: cli
+          }).pipe(Effect.provideService(HttpClient.HttpClient, answering(service)))
+
+        const older = yield* (yield* client('0.1.2', '0.1.4+84e9fe8')).status.pipe(Effect.flip)
+
+        expect(older).toBeInstanceOf(ServiceVersionMismatch)
+        expect(older.message).toBe(
+          'this CLI (0.1.2) is older than merge-queue serve (0.1.4) and cannot read its answer: ' +
+            'pnpm add -g @magoz/ci@0.1.4'
+        )
+
+        const newer = yield* (yield* client('0.1.10', '0.1.9+abc')).status.pipe(Effect.flip)
+
+        expect(newer.message).toMatch(/^merge-queue serve \(0\.1\.9\) is older than this CLI/u)
+
+        // A refusal whose error this CLI cannot read (a newer reason): the mismatch too.
+        const refusing = HttpClient.make((request, url) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              url.pathname === '/api/health'
+                ? Response.json({ ok: true, version: '0.1.5+abc' })
+                : Response.json({ error: 'A_NEWER_REASON', detail: 'no' }, { status: 409 })
+            )
+          )
+        )
+
+        const refused = yield* (yield* makeMergeQueueClient({
+          port: 8321,
+          configFile: 'config.json',
+          token: Effect.succeed(Redacted.make(token)),
+          version: '0.1.4'
+        }).pipe(Effect.provideService(HttpClient.HttpClient, refusing)))
+          .merge({
+            repo: 'web',
+            pr: 1,
+            head,
+            review: 'ok'
+          })
+          .pipe(Effect.flip)
+
+        expect(refused).toBeInstanceOf(ServiceVersionMismatch)
+        expect(refused.message).toContain('pnpm add -g @magoz/ci@0.1.5')
+
+        // The same release: an unreadable answer is the service's fault, said as before.
+        const same = yield* (yield* client('0.1.4', '0.1.4+84e9fe8')).status.pipe(Effect.flip)
+
+        expect(same).toBeInstanceOf(ServiceUnreachable)
+        expect(same.message).toContain('an unreadable answer')
+      })
+  )
+})
+
+describe('olderOf', () => {
+  it('compares package versions part by part, numerically', () => {
+    expect(olderOf('0.1.2', '0.1.4')).toBe('cli')
+    expect(olderOf('0.1.10', '0.1.9')).toBe('service')
+    expect(olderOf('0.1.4', '0.1.4')).toBe('neither')
+    expect(packagePart('0.1.4+84e9fe8')).toBe('0.1.4')
+  })
 })

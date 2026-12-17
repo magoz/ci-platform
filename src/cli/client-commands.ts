@@ -10,6 +10,7 @@ import { cancelRun } from './runner.ts'
 import { loadServiceConfig } from '../service/config.ts'
 import { readToken } from '../service/token.ts'
 import { MergeQueueClient, ServiceUnreachable, mergeQueueClientLayer } from './client.ts'
+import { packageVersion } from '../version.ts'
 import {
   exitCodeOf,
   formatEntry,
@@ -42,7 +43,14 @@ const withClient = <A, E>(effect: Effect.Effect<A, E, MergeQueueClient>) =>
     )
 
     return yield* effect.pipe(
-      Effect.provide(mergeQueueClientLayer({ port: config.port, configFile: config.file, token }))
+      Effect.provide(
+        mergeQueueClientLayer({
+          port: config.port,
+          configFile: config.file,
+          token,
+          version: packageVersion
+        })
+      )
     )
   })
 

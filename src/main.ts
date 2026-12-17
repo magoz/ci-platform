@@ -25,6 +25,8 @@ resolveVersion.pipe(
       Console.error(`merge-queue: ${error.message}`).pipe(Effect.andThen(exit(2))),
     ServiceUnreachable: error =>
       Console.error(`merge-queue: ${error.message}`).pipe(Effect.andThen(exit(2))),
+    ServiceVersionMismatch: error =>
+      Console.error(`merge-queue: ${error.message}`).pipe(Effect.andThen(exit(2))),
     ServiceConfigInvalid: error =>
       Console.error(`merge-queue: ${error.file}: ${error.message}`).pipe(Effect.andThen(exit(2))),
     // Another serve holds the state folder: starting again changes nothing (a unit's

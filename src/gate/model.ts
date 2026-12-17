@@ -71,8 +71,8 @@ export const GateFacts = Schema.Struct({
   admittedAt: Schema.optionalKey(Schema.Number),
   /**
    * Where the gate run's machine jobs ask to run, from their labels (`poolOf`): the box's listener
-   * (its scale sets), or the retired minter's labels (`minter`: nothing serves them; kept so stored
-   * entries still read); absent until its jobs are read.
+   * (its scale sets); absent until a job of it names one. `minter` (the retired minter's labels)
+   * only in entries stored before ci 0.1.5, kept so they still read.
    */
   gatePool: Schema.optionalKey(Schema.Literals(['listener', 'minter'])),
   /**

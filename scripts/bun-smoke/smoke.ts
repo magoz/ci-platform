@@ -51,7 +51,7 @@ export const bunSmoke = (mergeQueue: MergeQueueInvocation, version: string) =>
     const fs = yield* FileSystem.FileSystem
 
     // A folder of the smoke's own for the service's state, config and token, never the box's: the
-    // minter's and tm.sh's folders named there do not exist, so the status reads no box files and
+    // runner's and tm.sh's folders named there do not exist, so the status reads no box files and
     // asks GitHub nothing.
     const home = yield* fs
       .makeTempDirectoryScoped({ prefix: 'merge-queue-smoke-' })

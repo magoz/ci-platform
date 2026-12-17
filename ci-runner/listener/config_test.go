@@ -65,7 +65,7 @@ func TestNewConfigDefaultsAndChecks(t *testing.T) {
 		t.Fatal("the set tag goes between the repository and the class")
 	}
 	for name, values := range map[string]map[string]string{
-		"the minter's prefix":   {"CI_LISTENER_PREFIX": "box"},
+		"a bad prefix":          {"CI_LISTENER_PREFIX": "Box-1"},
 		"a bad repository":      {"CI_LISTENER_REPOS": "web"},
 		"a path as owner":       {"CI_LISTENER_REPOS": "../project"},
 		"shared set labels":     {"CI_LISTENER_REPOS": "acme/web example/WEB"},

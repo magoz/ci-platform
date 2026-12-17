@@ -562,7 +562,7 @@ func TestReconcileAgainstREST(t *testing.T) {
 	f.runners[fmt.Sprintf("box-3-%d", old)] = RESTRunner{ID: 3, Name: fmt.Sprintf("box-3-%d", old), Status: "online"}
 	f.runJobs[7] = []RESTJob{{Name: "fast-unit", Status: "completed"}}
 	h := newHarness(t, f, t.TempDir(), "")
-	eventually(t, "the idle one deleted, the minter's left", func() bool {
+	eventually(t, "the idle one deleted, another prefix's left", func() bool {
 		return f.get(func(f *fakeGitHub) bool { return len(f.deleted) == 1 && f.deleted[0] == 1 })
 	})
 	if l := h.ledger(); len(l.Runners) != 1 || l.Used()[""] != 1 {

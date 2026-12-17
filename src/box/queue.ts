@@ -32,28 +32,27 @@ export const stallAfter = 10 * 60_000
 
 /**
  * Why a gate run stalls: the listener is not running (its queue.json stale), it left the run's
- * repository out (`repo`, `why`: its sets cannot be made), it runs and has not been offered the
- * run's jobs, which ask for its sets (`unassigned`: GitHub has not handed them to its scale sets),
- * or the run's jobs ask for the retired minter's labels (`unserved`: nothing will serve them; the
- * repository's workflows must ask for its scale sets).
+ * repository out (`repo`, `why`: its sets cannot be made), or it runs and has not been offered the
+ * run's jobs (`unassigned`): `served` when its queue's `repos` name the repository (or say none:
+ * an older listener), so GitHub has not handed the jobs to its scale sets; else the repository is
+ * not one of `CI_LISTENER_REPOS`, and no set of it exists.
  */
 export type StallCause =
   | { readonly by: 'listener-stopped' }
   | { readonly by: 'left-out'; readonly repo: string; readonly why: string }
-  | { readonly by: 'unassigned' }
-  | { readonly by: 'unserved' }
+  | { readonly by: 'unassigned'; readonly repo: string; readonly served: boolean }
 
 const keyOf = (repo: string, id: number) => `${repo}#${id}`
 
 /**
  * Its gate runs the listener has not listed: each `unseen` (dispatched after its last write, or
  * not offered yet), or `stalled` once `stallAfter` past its dispatch, never admitted, with why
- * (`StallCause`). Only a run whose machine jobs the gate has read stalls (its `pool`: the
- * listener's sets, or the retired minter's labels): one whose jobs are not read yet, or are all on
- * GitHub's runners, stays `unseen` (a run GitHub never gives jobs is the gate's own `queueCap` to
- * catch). The listener's runs count only while its queue is fresh (`listenerFresh`): a stopped
- * listener's last queue is no evidence, and its look is then now. A gate run that was admitted
- * (`admittedAt`) and is no longer listed has ended: none.
+ * (`StallCause`). Only a run whose machine jobs the gate has read stalls (its `pool`: a job of it
+ * asks for the listener's sets): one whose jobs are not read yet, or are all on GitHub's runners,
+ * stays `unseen` (a run GitHub never gives jobs is the gate's own `queueCap` to catch). The
+ * listener's runs count only while its queue is fresh (`listenerFresh`): a stopped listener's last
+ * queue is no evidence, and its look is then now. A gate run that was admitted (`admittedAt`) and
+ * is no longer listed has ended: none.
  *
  * It relies on a run's first box wave asking for the box at once: a gate whose first machine job
  * waited on a hosted one longer than `stallAfter` would read as stalled though nothing is wrong
@@ -91,14 +90,16 @@ export const unlistedGates = (input: {
     const state = stalled ? ('stalled' as const) : ('unseen' as const)
     const leftOut = listenerLeftOut(input.listener, merge.repo, input.now)
 
-    const cause: StallCause =
-      merge.pool === 'minter'
-        ? { by: 'unserved' }
-        : !running
-          ? { by: 'listener-stopped' }
-          : Option.isSome(leftOut)
-            ? { by: 'left-out', repo: merge.repo, why: leftOut.value }
-            : { by: 'unassigned' }
+    const served = Option.match(listener, {
+      onNone: () => true,
+      onSome: found => found.repos === undefined || found.repos.includes(merge.repo)
+    })
+
+    const cause: StallCause = !running
+      ? { by: 'listener-stopped' }
+      : Option.isSome(leftOut)
+        ? { by: 'left-out', repo: merge.repo, why: leftOut.value }
+        : { by: 'unassigned', repo: merge.repo, served }
 
     return [{ merge, run, cause, state }]
   })
@@ -124,9 +125,9 @@ export type QueueMergeView = {
   /** When its gate run's first heavy box job started (the box admitted it); none before. */
   readonly admittedAt?: number | undefined
   /**
-   * Where its gate run's machine jobs ask to run, from their labels (`poolOf`): the listener's
-   * sets, or the retired minter's labels (`minter`: nothing serves them); none until the gate read
-   * a machine job of it (then it never stalls: it may run on GitHub's runners alone).
+   * Where its gate run's machine jobs ask to run, from their labels (`poolOf`): the listener's sets
+   * (`minter` in an entry stored before ci 0.1.5); none until the gate read a job of it on one
+   * (then it never stalls: it may run on GitHub's runners alone).
    */
   readonly pool?: 'listener' | 'minter' | undefined
   /** The class its gate run takes. */

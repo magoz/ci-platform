@@ -467,7 +467,7 @@ describe('the gate', () => {
           Option.some({
             run: gateRunFixture(s, 0, { status: 'queued' }),
             jobs: [
-              jobFixture(1, 'quarantine-plan', 'success', { labels: ['self-hosted', 'box-light'] }),
+              jobFixture(1, 'quarantine-plan', 'success', { labels: ['web-light'] }),
               jobFixture(2, 'static', null, { status: 'queued', started_at: null })
             ]
           })
@@ -482,8 +482,8 @@ describe('the gate', () => {
       })
       expect(result.calls).toContain('forceCancelRun acme/web 101')
       expect(result.facts.admittedAt).toBeUndefined()
-      // Its jobs ask for the minter's labels: the minter's (the stall rule's, not the listener's).
-      expect(result.facts.gatePool).toBe('minter')
+      // Its jobs ask for the repository's scale sets: the listener's.
+      expect(result.facts.gatePool).toBe('listener')
     })
   )
 

@@ -293,7 +293,18 @@ describe('unlistedGates', () => {
 
   it('says why a gate run stalls: unassigned, listener stopped, repository left out', () => {
     expect(stalledBy(listening(), old())).toEqual([
-      { state: 'stalled', cause: { by: 'unassigned' } }
+      { state: 'stalled', cause: { by: 'unassigned', repo: 'acme/web', served: true } }
+    ])
+    // Not one of its repositories (its queue's `repos`): not served at all; no `repos` (an older
+    // listener): taken as served.
+    expect(stalledBy(listening(at, { repos: ['acme/catalog'] }), old())).toEqual([
+      { state: 'stalled', cause: { by: 'unassigned', repo: 'acme/web', served: false } }
+    ])
+
+    const { repos: _, ...older } = written
+
+    expect(stalledBy(Option.some({ ...older, at }), old())).toEqual([
+      { state: 'stalled', cause: { by: 'unassigned', repo: 'acme/web', served: true } }
     ])
     expect(stalledBy(listening(at - 120), old())).toEqual([
       { state: 'stalled', cause: { by: 'listener-stopped' } }
@@ -303,12 +314,10 @@ describe('unlistedGates', () => {
     ).toEqual([{ state: 'stalled', cause: { by: 'left-out', repo: 'acme/web', why: 'gone' } }])
   })
 
-  it('says a gate run on the retired minter’s labels unserved, whatever the listener', () => {
-    for (const listener of [listening(), listening(at - 120)]) {
-      expect(stalledBy(listener, old({ pool: 'minter' }))).toEqual([
-        { state: 'stalled', cause: { by: 'unserved' } }
-      ])
-    }
+  it('stalls a gate run stored with the retired minter’s pool as any other', () => {
+    expect(stalledBy(listening(at - 120), old({ pool: 'minter' }))).toEqual([
+      { state: 'stalled', cause: { by: 'listener-stopped' } }
+    ])
   })
 
   it('never stalls a gate run whose machine jobs it has not read (all hosted, or none yet)', () => {

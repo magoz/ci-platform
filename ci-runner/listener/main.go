@@ -1,7 +1,7 @@
-// box-listener (ci-runner.md § The listener): the operator's `box-listener.service`, beside the minter.
+// box-listener (ci-runner.md § The listener): the operator's `box-listener.service`.
 // GitHub's scale sets (actions/scaleset) assign it the jobs of `CI_LISTENER_REPOS` that ask for a
 // set's label (`<repo>-gate`, `-normal`, `-tail`, `-light`); its allocator answers the slots of
-// `CI_LISTENER_SLOTS` (the minter answers the others) with a runner config of the set whose job
+// `CI_LISTENER_SLOTS` with a runner config of the set whose job
 // goes next, within each class's budget. Its own state in its runtime folder: state.json (the
 // jobs and runners, kept across restarts) and queue.json (version 2).
 //

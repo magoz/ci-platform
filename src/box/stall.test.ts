@@ -215,13 +215,15 @@ describe('the stall watch', () => {
     })
   )
 
-  it.effect('says a gate on the retired minter’s labels: nothing serves them, set BOX_POOL', () =>
+  it.effect('says a gate of a repository the listener does not serve: add it, no GitHub', () =>
     Effect.gen(function* () {
       const dispatchedAt = 1_796_800_000_000
 
       yield* TestClock.setTime(dispatchedAt)
 
-      const listener = yield* Ref.make(listening(dispatchedAt / 1000 + 30))
+      // The listener runs, its repositories without web (not in CI_LISTENER_REPOS).
+      const others = (at: number) => listening(at, { repos: ['acme/catalog'] })
+      const listener = yield* Ref.make(others(dispatchedAt / 1000 + 30))
       const { gates, context, queues } = yield* start(listener, yield* Effect.scope)
       const said = yield* Ref.make<ReadonlySet<string>>(new Set())
       const check = checkStalls(said).pipe(Effect.provide(context))
@@ -229,16 +231,17 @@ describe('the stall watch', () => {
       const started = yield* gates.nextStarted
 
       yield* started.journal.stage('gate')
-      yield* started.journal.record({ dispatchedAt, gateRun: 48_500_000_111, gatePool: 'minter' })
+      yield* started.journal.record({ dispatchedAt, gateRun: 48_500_000_111, gatePool: 'listener' })
       yield* TestClock.adjust(Duration.minutes(11))
-      yield* Ref.set(listener, listening(dispatchedAt / 1000 + 660))
+      yield* Ref.set(listener, others(dispatchedAt / 1000 + 660))
 
       expect(yield* check).toEqual([48_500_000_111])
 
       const line = (yield* queues.log(entry.id)).at(-1) ?? ''
 
-      expect(line).toContain("the retired minter's labels, which nothing serves")
-      expect(line).toContain(`(BOX_POOL=listener), then merge-queue cancel ${entry.id}`)
+      expect(line).toContain('the listener does not serve acme/web (not in CI_LISTENER_REPOS)')
+      expect(line).toContain('ci repo add acme/web, ci runner upgrade, then merge-queue cancel')
+      expect(line).not.toContain('check the run on GitHub')
     })
   )
 })

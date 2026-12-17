@@ -29,12 +29,6 @@ export const stallLine = (run: number, entry: string, minutes: number, cause: St
   const lead = `gate run ${run} STALLED: not admitted ${minutes} min after its dispatch`
 
   switch (cause.by) {
-    case 'unserved':
-      return [
-        `${lead}: its jobs ask for the retired minter's labels, which nothing serves: make the`,
-        "repository's workflows ask for its scale sets (BOX_POOL=listener), then merge-queue",
-        `cancel ${entry} and queue it again (its jobs' labels are fixed)`
-      ].join(' ')
     case 'left-out':
       return [
         `${lead}: the listener left ${cause.repo} out: ${shortened(cause.why)} (journalctl --user`,
@@ -46,6 +40,14 @@ export const stallLine = (run: number, entry: string, minutes: number, cause: St
         'box-listener; its runs wait queued on GitHub and start once it runs again'
       ].join(' ')
     case 'unassigned':
+      if (!cause.served) {
+        return [
+          `${lead}: the listener does not serve ${cause.repo} (not in CI_LISTENER_REPOS): ci repo`,
+          `add ${cause.repo}, ci runner upgrade, then merge-queue cancel ${entry} and queue it`,
+          'again'
+        ].join(' ')
+      }
+
       return [
         `${lead}: the listener runs but GitHub never handed its jobs to the scale sets they ask`,
         `for: check the run on GitHub, then merge-queue cancel ${entry} and queue it again`

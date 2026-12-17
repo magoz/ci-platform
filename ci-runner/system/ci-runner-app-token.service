@@ -1,7 +1,7 @@
-# The minter's GitHub App installation token (ci-runner.md § The minter's GitHub App): root reads
-# the App's private key, the minter (operator) only the one-hour token. Started by its timer.
+# The listener's GitHub App installation token (ci-runner.md § The GitHub App): root reads the
+# App's private key, the listener (operator) only the one-hour token. Started by its timer.
 [Unit]
-Description=ci-runner: the minter's GitHub App installation token
+Description=ci-runner: the listener's GitHub App installation token
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/ci-runner/github-app.pem
