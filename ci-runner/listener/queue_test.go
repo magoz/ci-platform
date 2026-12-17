@@ -7,15 +7,18 @@ import (
 )
 
 func TestDeniedRunDoesNotImplicateItsNeighbors(t *testing.T) {
-	s := Service{ledger: NewLedger(), sets: testConfig(t, nil).Sets()}
+	config := testConfig(t, map[string]string{"CI_LISTENER_REPOS": "acme/web acme/worker"})
+	s := Service{ledger: NewLedger(), config: config, sets: config.Sets()}
 	s.ledger.Assigned(ooNormal, 7, "unit", t0)
 	s.ledger.Assigned(ooNormal, 8, "lint", t0)
+	s.ledger.Assigned(ooGate, 9, "gate", t0)
+	s.ledger.Assigned(SetRef{Repo: "acme/worker", Class: Gate, Name: "worker-gate"}, 10, "build", t0)
 	runs := waitingRuns(s.ledger, ooNormal.Name)
 	check := func(err error, want map[int64]string) {
 		t.Helper()
-		s.recordDecision(ooNormal.Name, s.config.Trust, runs, err)
-		jobs := s.queueLocked(t0).Classes[Normal].Assigned
-		if len(jobs) != 2 {
+		s.recordDecision(ooNormal, s.config.Trust, runs, err)
+		jobs := s.queueLocked(t0).Order
+		if len(jobs) != 4 {
 			t.Fatal(jobs)
 		}
 		for _, j := range jobs {
@@ -26,7 +29,11 @@ func TestDeniedRunDoesNotImplicateItsNeighbors(t *testing.T) {
 	}
 	check(context.DeadlineExceeded, nil)
 	check(&trustDenial{run: 7}, map[int64]string{7: "denied:workflow"})
-	check(&trustDenial{}, map[int64]string{7: "denied:repository", 8: "denied:repository"})
+	rejected := map[int64]string{7: "denied:repository", 8: "denied:repository", 9: "denied:repository"}
+	check(&trustDenial{}, rejected)
+	check(context.DeadlineExceeded, rejected)
+	check(&trustDenial{run: 8}, map[int64]string{8: "denied:workflow"})
+	check(&trustDenial{}, rejected)
 	check(nil, nil)
 }
 

@@ -721,25 +721,29 @@ func sortedKeys(m map[int]string) []int {
 	return keys
 }
 
-// Record only the rejected run, not other runs waiting for this same set.
-func (s *Service) recordDecision(set string, policy Trust, runs []int64, err error) {
+// A repository decision covers sibling sets too. A workflow decision names one
+// run, and means the repository check passed.
+func (s *Service) recordDecision(set SetRef, policy Trust, runs []int64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !policy.equal(s.config.Trust) || !slices.Equal(runs, waitingRuns(s.ledger, set)) {
+	if !policy.equal(s.config.Trust) || !slices.Equal(runs, waitingRuns(s.ledger, set.Name)) {
 		return
 	}
 	var denial *trustDenial
 	if err != nil && !errors.As(err, &denial) {
 		return
 	}
-	for _, job := range s.ledger.Waiting(set) {
-		if denial == nil {
-			job.Denied = ""
-		} else if denial.run == 0 || job.Run == denial.run {
+	for _, job := range s.ledger.Jobs {
+		if job.Repo != set.Repo || job.Running || job.Requeued != nil {
+			continue
+		}
+		switch {
+		case denial != nil && denial.run == 0:
+			job.Denied = "repository"
+		case job.Set == set.Name && denial != nil && job.Run == denial.run:
 			job.Denied = "workflow"
-			if denial.run == 0 {
-				job.Denied = "repository"
-			}
+		case job.Denied == "repository" || (job.Set == set.Name && denial == nil):
+			job.Denied = ""
 		}
 	}
 }
@@ -765,7 +769,7 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 		check, done := context.WithTimeout(ctx, callTimeout)
 		err := s.Authorize(check, policy, m.Set.Repo, runs)
 		done()
-		s.recordDecision(m.Set.Name, policy, runs, err)
+		s.recordDecision(m.Set, policy, runs, err)
 		if err != nil {
 			// A repository denial or an API timeout could repeat for each class,
 			// blocking the whole pass. A rejected workflow affects only its own set.
