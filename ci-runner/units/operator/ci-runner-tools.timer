@@ -1,0 +1,13 @@
+# the operator's user unit (ci-runner/install.sh apply): ci-runner-tools.service once a day; a day
+# missed while the host was off runs at its next start. install.sh apply prewarms on its own.
+[Unit]
+Description=Prewarm Node and pnpm for the CI runners daily
+Documentation=https://github.com/magoz/ci-platform/blob/main/ci-runner/README.md
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

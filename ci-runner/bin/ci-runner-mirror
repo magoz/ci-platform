@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# The read-only mirror of each repository the slots check out from (CI_RUNNER_DIR/mirror/<repo>.git,
+# the operator's, 0644 under /opt/ci-runner's 2750): cloned once, then fetched over the operator's
+# own SSH access. Run by operator only: ci-runner-mirror.timer every 30 s, and the minter on its own
+# cadence (both through this script, so one lock per repository keeps them apart). Jobs only read
+# their own repository's (the slot hides the others); a commit newer than the last fetch a job
+# fetches itself, with its own token.
+#
+#   ci-runner-mirror           every repository of CI_REPOS, in parallel
+#   ci-runner-mirror REPO...   these repositories only
+#
+# A repository whose lock is held (a fetch still running) is skipped. Exits 1 when a clone failed;
+# a failed fetch is logged and retried at the next run.
+set -euo pipefail
+
+CI_RUNNER_DIR=${CI_RUNNER_DIR:-/opt/ci-runner}
+# The locks: in the operator's runtime directory, out of ci's reach.
+RUNTIME=${CI_MIRROR_RUNTIME:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ci-runner}
+
+log() { printf 'mirror: %s\n' "$*" >&2; }
+
+# repo_key REPO: the repository's name in paths and settings (operator/web → operator__web).
+repo_key() {
+  local key=${1//\//__}
+  printf '%s\n' "${key//[^A-Za-z0-9_]/_}"
+}
+
+# refresh_mirror REPO: clone its mirror when missing, else fetch it; one at a time (a lock).
+refresh_mirror() {
+  local repo=$1 dir=$CI_RUNNER_DIR/mirror/$1.git
+  (
+    flock -n 9 || exit 0
+    if [[ ! -d $dir ]]; then
+      mkdir -p "${dir%/*}"
+      rm -rf "$dir.tmp"
+      timeout 900 git clone --quiet --mirror "git@github.com:$repo.git" "$dir.tmp" || exit 1
+      # Readable by all, writable by operator only (0644: files 0444, directories 0755), whatever
+      # the operator's umask. `group` made HEAD and the object directories group-writable, so a job (in
+      # ci's group) could replace an object its clones borrow under the same SHA; 0640 left new
+      # objects operator:operator 0440 (operator is not in group ci and the fan-out directories have no
+      # setgid), unreadable to the jobs. "Others" here can only be ci: the mirror sits under
+      # /opt/ci-runner (operator:ci 2750). Never garbage-collected under the jobs whose clones borrow
+      # its objects (alternates).
+      git -C "$dir.tmp" config core.sharedRepository 0644
+      git -C "$dir.tmp" config gc.auto 0
+      mv "$dir.tmp" "$dir"
+      log "cloned $repo"
+    else
+      git -C "$dir" config core.sharedRepository 0644
+      timeout 120 git -C "$dir" fetch --quiet --prune || log "fetching $repo failed"
+    fi
+    # Anything group- or others-writable (a mirror made under `group`): read-only again; anything a
+    # job could not read (a mirror fetched under 0640): readable again.
+    find "$dir" -perm /go+w -exec chmod go-w {} + || log "chmod go-w on $repo failed"
+    find "$dir" \( -type f ! -perm -o+r \) -exec chmod o+r {} + ||
+      log "chmod o+r on $repo failed"
+    find "$dir" \( -type d ! -perm -o+rx \) -exec chmod o+rx {} + ||
+      log "chmod o+rx on $repo failed"
+  ) 9>"$RUNTIME/mirror-$(repo_key "$repo").lock"
+}
+
+mkdir -p "$RUNTIME"
+chmod 0700 "$RUNTIME"
+if (($# == 0)); then
+  # shellcheck source=../config.env
+  source "$CI_RUNNER_DIR/config.env"
+  # shellcheck disable=SC2206
+  set -- ${CI_REPOS:-${CI_REPO:-}}
+fi
+pids=()
+for repo in "$@"; do
+  refresh_mirror "$repo" &
+  pids+=("$!")
+done
+status=0
+for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+exit "$status"

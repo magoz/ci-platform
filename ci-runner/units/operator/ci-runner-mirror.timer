@@ -1,0 +1,13 @@
+# the operator's user unit (ci-runner/install.sh apply): ci-runner-mirror.service every 30 s after
+# its last start (a run still going delays the next).
+[Unit]
+Description=Refresh the CI runners' repository mirrors every 30 s
+Documentation=https://github.com/magoz/ci-platform/blob/main/ci-runner/README.md
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

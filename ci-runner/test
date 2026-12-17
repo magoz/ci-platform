@@ -11,9 +11,12 @@ trap 'rm -rf "$T"' EXIT
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
 
 for f in setup-root.sh install.sh testdata/config.env \
-  bin/ci-slot bin/ci-slot-inner bin/ci-pasta bin/ci-runner-mint bin/ci-runner-tools bin/ci-runner-reconcile \
+  bin/ci-slot bin/ci-slot-inner bin/ci-pasta bin/ci-runner-mint bin/ci-runner-mirror bin/ci-runner-tools \
+  bin/ci-runner-reconcile \
   units/ci/ci-slot@.service units/ci/ci-runner-reconcile.service units/ci/ci-runner-reconcile.timer \
   units/operator/ci-runner-mint.service units/operator/ci-load-sample.service units/operator/ci-load-sample.timer \
+  units/operator/ci-runner-mirror.service units/operator/ci-runner-mirror.timer \
+  units/operator/ci-runner-tools.service units/operator/ci-runner-tools.timer \
   bin/ci-load-sample bin/ci-day-report system/ci-runner.nft system/ci-runner-nft.service \
   system/user-service.conf system/modules-load.conf \
   setup-app-token.sh bin/ci-runner-app-token system/ci-runner-app-token.service \
@@ -67,7 +70,7 @@ grep -Fq 'tmpfs "$other"' "$DIR/bin/ci-slot-inner" ||
   fail "other repositories' directories in the slot must be hidden"
 grep -Fq 'more than one of CI_REPOS needs CI_SAME_PATH=1' "$DIR/bin/ci-slot-inner" ||
   fail 'several repositories need CI_SAME_PATH=1'
-grep -Fq 'core.sharedRepository 0644' "$DIR/bin/ci-runner-mint" || fail 'the mirror must be 0644'
+grep -Fq 'core.sharedRepository 0644' "$DIR/bin/ci-runner-mirror" || fail 'the mirror must be 0644'
 # Runner configs: the slot acknowledges its answer and hides the spool from its job before the job
 # starts; the isolation test checks it; the minter never hangs on gh and writes its cache whole.
 grep -Fq 'mount -t tmpfs -o ro,mode=0755,size=4k,nosuid,nodev,noexec tmpfs "$SPOOL"' "$DIR/bin/ci-slot-inner" ||
@@ -182,7 +185,86 @@ sed -n '/<!-- manifest -->/,/<!-- \/manifest -->/p' "$SDK/README.md" | grep -E '
 (cd "$SDK" && sha256sum --check --quiet "$T/sdk.sha256") || fail "the vendored SDK differs from a7e9c70's"
 diff <(cd "$SDK" && find . -type f ! -name README.md ! -name go.mod | sed 's|^\./||' | LC_ALL=C sort) \
   <(awk '{print $2}' "$T/sdk.sha256" | LC_ALL=C sort) >/dev/null || fail 'every vendored file in the manifest'
+# The operator's units: install.sh installs every one of them, and enables and checks every timer.
+(
+  eval "$(sed -n '/^ACME_UNITS=(/,/)$/p; /^ACME_TIMERS=(/p' "$DIR/install.sh")"
+  for unit in "$DIR"/units/operator/*; do
+    [[ " ${ACME_UNITS[*]} " == *" ${unit##*/} "* ]] ||
+      fail "install.sh must install units/operator/${unit##*/}"
+    [[ $unit != *.timer || " ${ACME_TIMERS[*]} " == *" ${unit##*/} "* ]] ||
+      fail "install.sh must enable and check ${unit##*/}"
+  done
+  ((${#ACME_UNITS[@]} == $(find "$DIR/units/operator" -type f | wc -l))) ||
+    fail 'install.sh installs only units/operator'
+)
+# The mirrors every 30 s after the last run began; the tools daily, a missed day caught up.
+grep -Fxq 'OnUnitActiveSec=30s' "$DIR/units/operator/ci-runner-mirror.timer" ||
+  fail 'the mirrors refresh every 30 s'
+grep -Fxq 'OnCalendar=daily' "$DIR/units/operator/ci-runner-tools.timer" &&
+  grep -Fxq 'Persistent=true' "$DIR/units/operator/ci-runner-tools.timer" ||
+  fail 'the tools prewarm daily, a missed day caught up'
+# The minter refreshes the mirrors through the same script (one lock per repository), never itself.
+grep -Fq '"$CI_RUNNER_DIR/bin/ci-runner-mirror" &' "$DIR/bin/ci-runner-mint" &&
+  ! grep -q 'git clone\|git -C .* fetch' "$DIR/bin/ci-runner-mint" ||
+  fail 'the minter refreshes the mirrors through ci-runner-mirror only'
 printf 'ok: ci-runner files, units and rules\n'
+# ci-runner-mirror: a local origin stands in for GitHub (insteadOf); no network.
+(
+  # Its own repositories only, whatever Git a hook runs it under (a pre-push sets GIT_DIR).
+  # shellcheck disable=SC2046
+  unset $(git rev-parse --local-env-vars)
+  M=$T/mirror-test
+  mkdir -p "$M/opt" "$M/origin/acme" "$M/runtime"
+  export CI_RUNNER_DIR=$M/opt CI_MIRROR_RUNTIME=$M/runtime
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$M/origin/.insteadOf" \
+    GIT_CONFIG_VALUE_0=git@github.com:
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t \
+    GIT_COMMITTER_EMAIL=t@example.com
+  printf "CI_REPOS='acme/web acme/notes'\n" >"$M/opt/config.env"
+  for repo in web notes; do
+    git init -q --bare -b main "$M/origin/acme/$repo.git"
+    git clone -q "$M/origin/acme/$repo.git" "$M/work-$repo" 2>/dev/null
+    git -C "$M/work-$repo" commit -q --allow-empty -m one
+    git -C "$M/work-$repo" push -q origin HEAD:main
+  done
+  # Cloned under a umask that would leave it unreadable to the jobs: 0644 all the same.
+  (umask 077 && "$DIR/bin/ci-runner-mirror") || fail 'ci-runner-mirror must clone every mirror'
+  for repo in web notes; do
+    mirror=$M/opt/mirror/acme/$repo.git
+    [[ $(git -C "$mirror" rev-parse main) == $(git -C "$M/work-$repo" rev-parse HEAD) ]] ||
+      fail "the mirror of acme/$repo must hold its main"
+    [[ $(git -C "$mirror" config core.sharedRepository) == 0644 ]] || fail 'the mirror must be 0644'
+    [[ -z $(find "$mirror" -perm /go+w) ]] || fail 'the mirror must be writable by operator only'
+    [[ -z $(find "$mirror" \( -type f ! -perm -o+r \) -o \( -type d ! -perm -o+rx \)) ]] ||
+      fail 'the mirror must be readable to the jobs'
+  done
+  # A new commit: fetched by the next run, for the named repository only.
+  git -C "$M/work-web" commit -q --allow-empty -m two
+  git -C "$M/work-web" push -q origin HEAD:main
+  git -C "$M/work-notes" commit -q --allow-empty -m two
+  git -C "$M/work-notes" push -q origin HEAD:main
+  "$DIR/bin/ci-runner-mirror" acme/web || fail 'ci-runner-mirror must fetch'
+  [[ $(git -C "$M/opt/mirror/acme/web.git" rev-parse main) == $(git -C "$M/work-web" rev-parse HEAD) ]] ||
+    fail 'a fetch must bring the new commit'
+  [[ $(git -C "$M/opt/mirror/acme/notes.git" rev-parse main) != $(git -C "$M/work-notes" rev-parse HEAD) ]] ||
+    fail 'only the named repository is fetched'
+  # A held lock (another run, or the minter's): skipped, not waited for, and no failure.
+  exec 8>"$M/runtime/mirror-acme__notes.lock"
+  flock -n 8
+  timeout 10 "$DIR/bin/ci-runner-mirror" || fail 'a held lock must be skipped, not waited for'
+  [[ $(git -C "$M/opt/mirror/acme/notes.git" rev-parse main) != $(git -C "$M/work-notes" rev-parse HEAD) ]] ||
+    fail 'a repository whose lock is held must not be fetched'
+  exec 8>&-
+  "$DIR/bin/ci-runner-mirror"
+  [[ $(git -C "$M/opt/mirror/acme/notes.git" rev-parse main) == $(git -C "$M/work-notes" rev-parse HEAD) ]] ||
+    fail 'the lock released, the next run fetches'
+  # A clone that fails (no such repository) fails the run; the others are still refreshed.
+  if "$DIR/bin/ci-runner-mirror" acme/missing acme/web 2>/dev/null; then
+    fail 'a failed clone must fail the run'
+  fi
+  [[ ! -e $M/opt/mirror/acme/missing.git ]] || fail 'a failed clone leaves no mirror'
+)
+printf 'ok: ci-runner-mirror clones, fetches and locks\n'
 (
   mkdir -p "$T/hook/bin"
   cp "$DIR/bin/ci-trust.sh" "$T/hook/bin/"

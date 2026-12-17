@@ -40,6 +40,10 @@ export const runner = Command.make('runner').pipe(
         'box-listener',
         '-u',
         'ci-runner-mint',
+        '-u',
+        'ci-runner-mirror',
+        '-u',
+        'ci-runner-tools',
         '-n',
         '100',
         '--no-pager'
