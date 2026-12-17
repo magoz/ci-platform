@@ -325,25 +325,32 @@ describe('the gate with a required check of its own (catalog’s districts-relea
       })
   )
 
-  it.live('still fails the gate on another failure to read the rules (a 500)', () =>
+  it.live('still fails the gate on any other failure to read the rules: another 403, a 500', () =>
     Effect.gen(function* () {
-      const scenario = makeScenario()
-      const { fake, services } = yield* runScenario(scenario)
+      for (const [status, message] of [
+        [403, 'Resource not accessible by integration'],
+        [500, 'Server Error']
+      ] as const) {
+        const scenario = makeScenario()
+        const { fake, services } = yield* runScenario(scenario)
 
-      yield* fake.failNext(
-        'requiredChecks',
-        new GitHubRequestFailed({
-          method: 'GET',
-          path: `repos/${repo}/rules/branches/main?per_page=100`,
-          status: 500,
-          message: 'Server Error'
-        })
-      )
+        yield* fake.failNext(
+          'requiredChecks',
+          new GitHubRequestFailed({
+            method: 'GET',
+            path: `repos/${repo}/rules/branches/main?per_page=100`,
+            status,
+            message
+          })
+        )
 
-      const outcome = yield* runGate(scenario.request).pipe(Effect.provide(services))
+        const outcome = yield* runGate(scenario.request).pipe(Effect.provide(services))
 
-      expect(GateOutcome.guards.Failed(outcome) && outcome.stage).toBe('preparing')
-      expect((yield* fake.ledger).map(call => call.operation)).not.toContain('dispatch')
+        expect(GateOutcome.guards.Failed(outcome) && outcome.stage).toBe('preparing')
+        // GitHub's message quoted, so the owner sees why.
+        expect(GateOutcome.guards.Failed(outcome) && outcome.detail).toContain(message)
+        expect((yield* fake.ledger).map(call => call.operation)).not.toContain('dispatch')
+      }
     })
   )
 })

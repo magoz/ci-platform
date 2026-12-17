@@ -39,14 +39,19 @@ const packageKeys = (dir: string, rev: string, keys: ReadonlyArray<string>) =>
     )
   })
 
+/** GitHub's 403 message for a feature the repository's plan lacks. */
+const planLimit = /Upgrade to GitHub Pro|make this repository public/iu
+
 /**
  * GitHub's answer for a branch's rules on a plan without rulesets: a private repository of a free
- * organization or account answers 403 ("Upgrade to GitHub Pro…"), and 404 where the feature is
- * not there at all. Either is no rules, so no extra required checks (the owner's call for such a
- * repository: queued without enforcement); any other failure still fails the gate.
+ * organization or account answers 403 saying so ("Upgrade to GitHub Pro or make this repository
+ * public…"), and 404 where the feature is not there at all. Either is no rules, so no extra
+ * required checks (the owner's call for such a repository: queued without enforcement). Any other
+ * 403 ("Resource not accessible by integration") and any other failure still fail the gate.
  */
 export const isNoRulesets = (error: GitHubError): error is GitHubRequestFailed =>
-  error instanceof GitHubRequestFailed && (error.status === 403 || error.status === 404)
+  error instanceof GitHubRequestFailed &&
+  (error.status === 404 || (error.status === 403 && planLimit.test(error.message)))
 
 /**
  * The request checked, the pull request read, and the exact merge built (no worktree): the review
