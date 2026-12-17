@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Fiber } from 'effect'
+import { GitHubRequestFailed } from '../github/errors.ts'
 import { branchKey } from '../github/testing/fake-github.ts'
 import type { FakeWorld } from '../github/testing/fake-github.ts'
 import type { CheckRun, RequiredCheck } from '../github/types.ts'
@@ -11,6 +12,9 @@ import { makeScenario, repo, runScenario } from './testing/scenario.ts'
 import type { Scenario } from './testing/scenario.ts'
 
 const actions = 15368
+
+/** What the gate says of a plan without rulesets, after GitHub's status and message. */
+const noRulesetsSaid = 'this plan has no rulesets, so no extra required checks'
 
 /** catalog's rules on main (ruleset 28703349): the gate's three, review, districts-release. */
 const catalogRules: ReadonlyArray<RequiredCheck> = [
@@ -283,6 +287,63 @@ describe('the gate with a required check of its own (catalog’s districts-relea
       expect(GateOutcome.guards.Merged(outcome)).toBe(true)
       expect(operations).not.toContain('dispatch')
       expect(operations.filter(each => each === 'merge')).toEqual(['merge'])
+    })
+  )
+
+  it.live(
+    'takes a plan without rulesets (403 or 404) as no extra checks, said once, and merges',
+    () =>
+      Effect.gen(function* () {
+        for (const [status, message] of [
+          [403, 'Upgrade to GitHub Pro or make this repository public to enable this feature.'],
+          [404, 'Not Found']
+        ] as const) {
+          const scenario = makeScenario()
+          const { fake, journal, services } = yield* runScenario(scenario)
+
+          yield* fake.failNext(
+            'requiredChecks',
+            new GitHubRequestFailed({
+              method: 'GET',
+              path: `repos/${repo}/rules/branches/main?per_page=100`,
+              status,
+              message
+            })
+          )
+
+          const outcome = yield* runGate(scenario.request).pipe(Effect.provide(services))
+          const lines = yield* journal.lines
+          const said = lines.filter(line => line.includes('this plan has no rulesets'))
+
+          expect(GateOutcome.guards.Merged(outcome)).toBe(true)
+          expect(said).toEqual([
+            `main's rules cannot be read (${status}: ${message}): ${noRulesetsSaid}`
+          ])
+          expect((yield* journal.facts).requiredChecks).toBeUndefined()
+          expect((yield* journal.stages).includes('required')).toBe(false)
+        }
+      })
+  )
+
+  it.live('still fails the gate on another failure to read the rules (a 500)', () =>
+    Effect.gen(function* () {
+      const scenario = makeScenario()
+      const { fake, services } = yield* runScenario(scenario)
+
+      yield* fake.failNext(
+        'requiredChecks',
+        new GitHubRequestFailed({
+          method: 'GET',
+          path: `repos/${repo}/rules/branches/main?per_page=100`,
+          status: 500,
+          message: 'Server Error'
+        })
+      )
+
+      const outcome = yield* runGate(scenario.request).pipe(Effect.provide(services))
+
+      expect(GateOutcome.guards.Failed(outcome) && outcome.stage).toBe('preparing')
+      expect((yield* fake.ledger).map(call => call.operation)).not.toContain('dispatch')
     })
   )
 })
