@@ -2,9 +2,9 @@ import { Option, Predicate, Schema } from 'effect'
 import type { Types } from 'effect'
 import type { CiClass, CiEvent, CiJob, CiJobState } from '../api/box.ts'
 
-// GitHub's Actions answers as the box status reads them (runs, jobs, runners, annotations), from
-// the minter's kept answers or `merge-queue`'s own reads: each list item decoded on its own, so one
-// GitHub changed leaves the rest. Moved from Panel (`src/lib/data/panel/ci-github.ts`).
+// GitHub's Actions answers as the box status reads them (runs, jobs, annotations), through
+// `merge-queue`'s transport: each list item decoded on its own, so one GitHub changed leaves the
+// rest. Moved from Panel (`src/lib/data/panel/ci-github.ts`).
 
 const NullableString = Schema.NullOr(Schema.String)
 
@@ -24,7 +24,7 @@ export const BoxRun = Schema.Struct({
   name: Schema.optionalKey(NullableString),
   path: Schema.optionalKey(Schema.String),
   head_sha: Schema.optionalKey(Schema.String),
-  /** Absent from lists asked with `exclude_pull_requests=true` (the minter's). */
+  /** Absent from lists asked with `exclude_pull_requests=true`. */
   pull_requests: Schema.optionalKey(Schema.Array(Schema.Struct({ number: Schema.Number })))
 })
 
@@ -45,15 +45,6 @@ export const BoxJob = Schema.Struct({
 })
 
 export type BoxJob = typeof BoxJob.Type
-
-/** A self-hosted runner (`…/actions/runners`). */
-export const BoxRunner = Schema.Struct({
-  name: Schema.String,
-  status: Schema.String,
-  busy: Schema.Boolean
-})
-
-export type BoxRunner = typeof BoxRunner.Type
 
 /** A check run's annotation (`…/check-runs/<job id>/annotations`): a reporter's failure line. */
 export const BoxAnnotation = Schema.Struct({
@@ -92,8 +83,6 @@ export const parseRun = Schema.decodeUnknownOption(BoxRun)
 
 export const parseJobList = items(BoxJob, 'jobs')
 
-export const parseRunnerList = items(BoxRunner, 'runners')
-
 export const parseAnnotations = items(BoxAnnotation, undefined)
 
 /** The run's page on GitHub, only ever a `https://github.com/` address. */
@@ -102,24 +91,14 @@ export const runUrl = (repo: string, run: Pick<BoxRun, 'id' | 'html_url'>) =>
     ? run.html_url
     : `https://github.com/${repo}/actions/runs/${run.id}`
 
-// The API paths, exactly as the minter asks them (box `ci-runner/bin/ci-runner-mint`): its kept
-// answers are found by the path.
-
-/** A repository's runs in one status, as the minter lists them. */
-export const runListPath = (repo: string, status: 'queued' | 'pending' | 'in_progress') =>
-  `repos/${repo}/actions/runs?status=${status}&per_page=100&exclude_pull_requests=true`
-
-/** The jobs of a run's attempt, as the minter reads them. */
+/** The jobs of a run's attempt. */
 export const jobListPath = (repo: string, id: number, attempt: number) =>
   `repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`
 
-/** One run (the minter reads it for an admitted run its lists missed; `merge-queue` for its PR). */
+/** One run: what the box status shows of each run the listener holds. */
 export const runPath = (repo: string, id: number) => `repos/${repo}/actions/runs/${id}`
 
-/** A repository's self-hosted runners, as the minter lists them. */
-export const runnerListPath = (repo: string) => `repos/${repo}/actions/runners?per_page=100`
-
-/** A repository's latest finished runs (`merge-queue`'s own read: the minter never lists them). */
+/** A repository's latest finished runs. */
 export const finishedListPath = (repo: string) =>
   `repos/${repo}/actions/runs?status=completed&per_page=20&exclude_pull_requests=true`
 
@@ -128,36 +107,26 @@ export const annotationsPath = (repo: string, job: number) =>
   `repos/${repo}/check-runs/${job}/annotations`
 
 /**
- * The box's labels (`config.env`): what a full and a light run's jobs ask for from the minter, and
- * the listener's scale sets (`CI_LISTENER_REPOS`: `<repo>-gate`, `-normal`, `-tail` full,
- * `-light` light), which a job names alone.
+ * The box's labels: the listener's scale sets (`config.env`'s `CI_LISTENER_REPOS`:
+ * `<repo>-gate`, `-normal`, `-tail` full, `-light` light), one of which a box job names alone.
  */
 export type BoxLabels = {
-  readonly full: string
-  readonly light: string
-  readonly sets?: { readonly full: ReadonlyArray<string>; readonly light: ReadonlyArray<string> }
+  readonly full: ReadonlyArray<string>
+  readonly light: ReadonlyArray<string>
 }
 
-/** Which of the box's queues a job is for, if any: the minter's labels, or a listener set's. */
+/** Which of the box's lanes a job is for, if any: the scale set it asks for. */
 export const jobClass = (job: BoxJob, labels: BoxLabels): CiClass | undefined => {
-  const sets = labels.sets ?? { full: [], light: [] }
+  if (labels.light.some(set => job.labels.includes(set))) return 'light'
 
-  if (job.labels.includes(labels.light) || sets.light.some(set => job.labels.includes(set))) {
-    return 'light'
-  }
-
-  if (job.labels.includes(labels.full) || sets.full.some(set => job.labels.includes(set))) {
-    return 'full'
-  }
-
-  return undefined
+  return labels.full.some(set => job.labels.includes(set)) ? 'full' : undefined
 }
 
 /**
  * The listener's scale sets for its repositories (box `ci-runner.md`, § The listener):
  * `<name>[-<tag>]-<class>`, the gate, normal and tail sets full, the light set light.
  */
-export const listenerSets = (repos: ReadonlyArray<string>, tag = '') => {
+export const listenerSets = (repos: ReadonlyArray<string>, tag = ''): BoxLabels => {
   const name = (repo: string, set: string) =>
     [repo.slice(repo.indexOf('/') + 1), ...(tag === '' ? [] : [tag]), set].join('-')
 
@@ -167,7 +136,7 @@ export const listenerSets = (repos: ReadonlyArray<string>, tag = '') => {
   }
 }
 
-/** A run's queue: full when any job asks for the full label, light when only the light one. */
+/** A run's lane: full when any job asks for a full set, light when only light ones. */
 export const runClass = (jobs: ReadonlyArray<BoxJob>, labels: BoxLabels): CiClass | undefined => {
   const classes = jobs.map(job => jobClass(job, labels))
 
@@ -195,7 +164,7 @@ export const jobState = (job: BoxJob): CiJobState => {
 export const isFailure = (conclusion: string | null) =>
   conclusion !== null && failedConclusions.has(conclusion)
 
-/** Still to run or running: a job that holds its run's place in the admission. */
+/** Still to run or running. */
 export const isLive = (job: BoxJob) => job.status !== 'completed'
 
 /** The jobs on the box as chips, in GitHub's order. */

@@ -1,5 +1,4 @@
 import type { BoxSummary } from '../api/box.ts'
-import type { BoxHintsAnswer } from '../api/merges.ts'
 import type { Status, StatusEntry, TmEntry } from '../api/status.ts'
 import { isQueueEntry } from '../api/status.ts'
 import type { ParityCheck, ParityReport } from '../gate/parity.ts'
@@ -25,20 +24,17 @@ const count = (name: string, used: number, cap: number) => `${name} ${used}/${ca
 
 /** The box's CI on a few lines: the slots and runs, what waits, the last failure, what holds. */
 export const formatBox = (box: BoxSummary) => {
-  const { slots, full, light, listener, minterSlots } = box.box
+  const { slots, listener } = box.box
 
-  // The minter's caps while it has slots; once every slot is the listener's (box step 4d), the
-  // listener's classes against their budgets instead.
+  // The listener's classes against their budgets; none shown while it does not run.
   const classes =
-    minterSlots !== 0
-      ? [count('full', full.used, full.cap), count('light', light.used, light.cap)]
-      : listener === undefined
-        ? ['the minter has no slots, the listener no budgets shown (stopped?)']
-        : [
-            `${count('heavy', listener.heavy.used, listener.heavy.cap)} (reserve ${listener.reserve})`,
-            count('light', listener.light.used, listener.light.cap),
-            count('tail', listener.tail.used, listener.tail.cap)
-          ]
+    listener === undefined
+      ? ['the listener is not running (no budgets)']
+      : [
+          `${count('heavy', listener.heavy.used, listener.heavy.cap)} (reserve ${listener.reserve})`,
+          count('light', listener.light.used, listener.light.cap),
+          count('tail', listener.tail.used, listener.tail.cap)
+        ]
 
   const lines = [
     `box: ${[count('slots', slots.used, slots.cap), ...classes].join(', ')}`,
@@ -57,15 +53,6 @@ export const formatBox = (box: BoxSummary) => {
     lines.push(`  last run failed: ${repo} ${title}${failing}${where}`)
   }
 
-  for (const run of box.stranded) {
-    lines.push(
-      [
-        `  STRANDED: ${run.repo} run ${run.id} is admitted, but the minter no longer mints`,
-        `for ${run.repo}`
-      ].join(' ')
-    )
-  }
-
   return lines
 }
 
@@ -80,7 +67,7 @@ export const formatStatus = (status: Status) => [
       ? [`${queue.repo}: empty`]
       : [`${queue.repo}:`, ...queue.entries.map(entry => `  ${formatEntry(entry)}`)]
   ),
-  ...(status.box === undefined ? ['box: no minter here'] : formatBox(status.box))
+  ...(status.box === undefined ? ['box: no runners here'] : formatBox(status.box))
 ]
 
 const check = (name: string, result: ParityCheck) => {
@@ -101,24 +88,6 @@ const tmGateLine = ({ pr, tmGate }: ParityReport) => {
 
   return `#${pr}: tm.sh's gate ${tmGate.sha} on ${tmGate.base} (${tmGate.source}${run})`
 }
-
-const unwritten =
-  "box-hints.json not written: the minter does not see these hints (merge-queue's log says why)"
-
-/**
- * The urgent hints, one line each (a run, or every run on a branch), and a last line when the file
- * could not be written: then the minter does not see them.
- */
-export const formatHints = (answer: BoxHintsAnswer) => [
-  ...(answer.hints.length === 0 ? ['no urgent hints'] : []),
-  ...answer.hints.map(hint => {
-    const what = 'run' in hint ? `run ${hint.run}` : `every run on ${hint.branch}`
-    const until = new Date(hint.until * 1000).toISOString()
-
-    return `${hint.repo} ${what} urgent until ${until} (${hint.by})`
-  }),
-  ...(answer.written ? [] : [unwritten])
-]
 
 /** `merge-queue parity`: tm.sh's gate commit, then each check. */
 export const formatParity = (report: ParityReport) => [

@@ -6,7 +6,6 @@ import { dryPassed, failed, merged, refused, Verification } from '../gate/model.
 import { Sha } from '../github/types.ts'
 import { DeployWatch } from '../queue/entry.ts'
 import {
-  formatHints,
   exitCodeOf,
   formatBox,
   formatEntry,
@@ -139,28 +138,7 @@ describe('exitCodeOf', () => {
 })
 
 describe('formatBox', () => {
-  it('names a stranded admitted run loudly', () => {
-    const box: BoxSummary = {
-      at: 1,
-      running: [],
-      waiting: [],
-      failed: false,
-      box: { slots: { used: 2, cap: 16 }, full: { used: 2, cap: 2 }, light: { used: 0, cap: 1 } },
-      stranded: [{ repo: 'acme/draw-ing', id: 70 }]
-    }
-
-    expect(formatBox(box)).toEqual([
-      'box: slots 2/16, full 2/2, light 0/1',
-      [
-        '  STRANDED: acme/draw-ing run 70 is admitted, but the minter no longer mints',
-        'for acme/draw-ing'
-      ].join(' ')
-    ])
-  })
-})
-
-describe('formatBox, the minter with no slots', () => {
-  it('shows the listener’s classes against their budgets instead of the minter’s caps', () => {
+  it('shows the listener’s classes against their budgets; none while it does not run', () => {
     const box: BoxSummary = {
       at: 1,
       running: [],
@@ -168,17 +146,13 @@ describe('formatBox, the minter with no slots', () => {
       failed: false,
       box: {
         slots: { used: 7, cap: 16 },
-        full: { used: 0, cap: 1 },
-        light: { used: 0, cap: 1 },
-        minterSlots: 0,
         listener: {
           heavy: { used: 5, cap: 11 },
           reserve: 6,
           light: { used: 2, cap: 3 },
           tail: { used: 0, cap: 2 }
         }
-      },
-      stranded: []
+      }
     }
 
     expect(formatBox(box)).toEqual(['box: slots 7/16, heavy 5/11 (reserve 6), light 2/3, tail 0/2'])
@@ -186,38 +160,7 @@ describe('formatBox, the minter with no slots', () => {
     const { listener: _, ...stopped } = box.box
 
     expect(formatBox({ ...box, box: stopped })).toEqual([
-      'box: slots 7/16, the minter has no slots, the listener no budgets shown (stopped?)'
-    ])
-    // With slots of its own, the minter's caps as before.
-    expect(formatBox({ ...box, box: { ...box.box, minterSlots: 6 } })).toEqual([
-      'box: slots 7/16, full 0/1, light 0/1'
-    ])
-  })
-})
-
-describe('formatHints', () => {
-  it('shows each hint, by run or by branch, and says when the minter cannot see them', () => {
-    const until = Date.UTC(2026, 11, 8, 12) / 1000
-
-    const hints = [
-      { repo: 'acme/web', run: 7, class: 'urgent' as const, until, by: 'hand' as const },
-      {
-        repo: 'acme/web',
-        branch: 'gate/pr-9',
-        class: 'urgent' as const,
-        until,
-        by: 'merge-queue' as const,
-        entry: 'web-9-x'
-      }
-    ]
-
-    expect(formatHints({ hints, written: true })).toEqual([
-      'acme/web run 7 urgent until 2026-12-08T12:00:00.000Z (hand)',
-      'acme/web every run on gate/pr-9 urgent until 2026-12-08T12:00:00.000Z (merge-queue)'
-    ])
-    expect(formatHints({ hints: [], written: false })).toEqual([
-      'no urgent hints',
-      expect.stringMatching(/not written: the minter does not see these hints/u)
+      'box: slots 7/16, the listener is not running (no budgets)'
     ])
   })
 })

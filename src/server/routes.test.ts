@@ -3,15 +3,13 @@ import { Effect, Layer, Option, Redacted, Schema } from 'effect'
 import { HttpRouter, HttpServer } from 'effect/http'
 import { afterAll, describe, expect, it } from 'vitest'
 import { Health } from '../api/health.ts'
-import { ApiError, BoxHintsAnswer } from '../api/merges.ts'
+import { ApiError } from '../api/merges.ts'
 import { isQueueEntry, Status, StatusEntry, StatusQueue } from '../api/status.ts'
-import { parseMinterQueue } from '../box/queue.ts'
-import { fakeBoxHintsLayer } from '../box/testing/fake-hints.ts'
+import { parseListenerQueue } from '../box/listener.ts'
 import type { TmEntry } from '../api/status.ts'
 import type { BoxSummary } from '../api/box.ts'
 import { BoxStatus } from '../box/summary.ts'
 import { emptyWorld, fakeGitHub } from '../github/testing/fake-github.ts'
-import { runFixture } from '../github/testing/fixtures.ts'
 import { GitHubTransport } from '../github/transport.ts'
 import { RepoName } from '../github/types.ts'
 import { mergeQueuesLayer, defaultKeepEnded } from '../queue/queues.ts'
@@ -42,16 +40,8 @@ const transport = Layer.succeed(GitHubTransport)({
   })
 })
 
-// GitHub for a hint by hand: run 9001 waits, 9002 has finished; there is no other.
-const github = Layer.unwrap(
-  fakeGitHub({
-    ...emptyWorld,
-    runs: new Map([
-      [9001, runFixture(oo, 9001, 'verify.yml')],
-      [9002, runFixture(oo, 9002, 'verify.yml', { status: 'completed', conclusion: 'success' })]
-    ])
-  }).pipe(Effect.map(fake => fake.layer))
-)
+// GitHub, which no route reads here.
+const github = Layer.unwrap(fakeGitHub(emptyWorld).pipe(Effect.map(fake => fake.layer)))
 
 const tmEntry: TmEntry = {
   pr: 820,
@@ -71,8 +61,7 @@ const boxSummary: BoxSummary = {
   running: [],
   waiting: [],
   failed: false,
-  box: { slots: { used: 1, cap: 16 }, full: { used: 0, cap: 1 }, light: { used: 0, cap: 1 } },
-  stranded: []
+  box: { slots: { used: 1, cap: 16 } }
 }
 
 // web's gate workflow at main's tip, as the box status read it.
@@ -93,16 +82,16 @@ const boxStatus = Layer.succeed(BoxStatus)({
   summary: () => Effect.succeedSome(boxSummary),
   latest: () => Effect.succeedSome(boxSummary),
   tmEntries: Effect.succeed([tmEntry, { ...tmEntry, pr: 9, repo: 'acme/elsewhere' }]),
-  // The minter's own files (`src/box/testing/minter-queue.*`), its heartbeat long stale here.
-  minterQueue: Effect.succeed(
-    parseMinterQueue({
-      queue: Option.some(
-        readFileSync(new URL('../box/testing/minter-queue.json', import.meta.url), 'utf8')
+  // The listener's queue (`src/box/testing/listener-queue.json`), written just now.
+  listenerQueue: Effect.sync(() =>
+    Option.map(
+      parseListenerQueue(
+        Option.some(
+          readFileSync(new URL('../box/testing/listener-queue.json', import.meta.url), 'utf8')
+        )
       ),
-      checked: Option.some(
-        readFileSync(new URL('../box/testing/minter-queue.checked', import.meta.url), 'utf8')
-      )
-    })
+      found => ({ ...found, at: Math.floor(Date.now() / 1000) })
+    )
   )
 })
 
@@ -111,7 +100,7 @@ const handlerFor = (info: ServiceInfo) =>
     routes(info).pipe(
       Layer.provide(HttpServer.layerServices),
       // A handler's services come from what the app layer gives (`toWebHandler`'s rule).
-      Layer.provideMerge(Layer.mergeAll(queues, transport, github, boxStatus, fakeBoxHintsLayer))
+      Layer.provideMerge(Layer.mergeAll(queues, transport, github, boxStatus))
     ),
     { disableLogger: true }
   )
@@ -215,20 +204,14 @@ describe('routes', () => {
     expect(status.queues[0]?.entries.at(-1)).toMatchObject({ source: 'tm.sh', pr: 820 })
     expect(status.queues[1]?.entries.some(each => each.source === 'tm.sh')).toBe(false)
     expect(status.box?.box.slots).toEqual({ used: 1, cap: 16 })
-    // The one box queue: the minter's runs as of its poll, then this merge, placed by its class.
-    expect(status.queue).toMatchObject({ asOf: 1_796_764_647_000, minter: 'stopped', order: [] })
+    // The one box queue: the listener's runs, admitted then waiting, this merge placed by its
+    // class (a release run's, ahead of the other runs that wait).
+    expect(status.queue?.listener?.state).toBe('running')
     expect(
       status.queue?.items.map(item => (item.kind === 'run' ? item.id : `#${item.pr}`))
-    ).toEqual([
-      48_161_925_457,
-      48_162_926_113,
-      48_162_935_403,
-      48_163_000_001,
-      48_163_000_002,
-      '#11'
-    ])
+    ).toEqual([48_500_000_001, 48_500_000_003, '#11', 48_500_000_002, 48_500_000_004])
     // A merge with no run yet: what its gate will run (web's verify.yml at main's tip).
-    expect(status.queue?.items.at(-1)).toMatchObject({ kind: 'merge', pr: 11, stages: gateStages })
+    expect(status.queue?.items[2]).toMatchObject({ kind: 'merge', pr: 11, stages: gateStages })
     // A tm.sh entry of a repository merge-queue keeps no queue for has a queue of its own.
     expect(status.queues.at(-1)).toMatchObject({ repo: 'acme/elsewhere', entries: [{ pr: 9 }] })
 
@@ -289,47 +272,6 @@ describe('routes', () => {
     const gone = await call('/api/merges/nope/cancel', {})
 
     expect(gone.status).toBe(404)
-  })
-
-  it('hints a live run by hand, clears it; refuses a gone or ended run, a bad body', async () => {
-    const hinted = await decode(BoxHintsAnswer)(
-      await call('/api/box/urgent', { repo: 'web', run: 9001, hours: 2 })
-    )
-
-    expect(hinted).toMatchObject({
-      hints: [{ repo: 'acme/web', run: 9001, class: 'urgent', by: 'hand' }],
-      written: true
-    })
-
-    const cleared = await decode(BoxHintsAnswer)(
-      await call('/api/box/urgent', { repo: 'web', run: 9001, clear: true })
-    )
-
-    expect(cleared.hints).toEqual([])
-
-    const long = await call('/api/box/urgent', { repo: 'web', run: 9001, hours: 48 })
-    const zero = await call('/api/box/urgent', { repo: 'web', run: 0 })
-    const unknown = await call('/api/box/urgent', { repo: 'nope', run: 9001 })
-    const missing = await call('/api/box/urgent', { repo: 'web', run: 9999 })
-    const finished = await call('/api/box/urgent', { repo: 'web', run: 9002 })
-    // A clear reads no run: one GitHub does not know is cleared all the same.
-    const clearMissing = await call('/api/box/urgent', { repo: 'web', run: 9999, clear: true })
-
-    const anonymous = await call(
-      '/api/box/urgent',
-      { repo: 'web', run: 9001 },
-      { authorization: '' }
-    )
-
-    expect([long.status, zero.status, unknown.status, anonymous.status]).toEqual([
-      400, 400, 404, 401
-    ])
-    expect([missing.status, finished.status, clearMissing.status]).toEqual([404, 409, 200])
-    expect(await decode(ApiError)(missing)).toMatchObject({ error: 'NOT_FOUND' })
-    expect(await decode(ApiError)(finished)).toMatchObject({
-      error: 'RUN_FINISHED',
-      detail: expect.stringMatching(/already finished \(success\)/u)
-    })
   })
 })
 

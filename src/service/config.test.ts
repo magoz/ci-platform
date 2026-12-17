@@ -82,6 +82,28 @@ describe('loadServiceConfig', () => {
     })
   )
 
+  it.live("reads the runner's folder, under its name before 0.1.4 too", () =>
+    Effect.gen(function* () {
+      expect((yield* load('runner-default')).box.runnerDir).toBe('/opt/ci-runner')
+      expect((yield* load('runner', JSON.stringify({ runnerDir: '/srv/ci' }))).box.runnerDir).toBe(
+        '/srv/ci'
+      )
+
+      const legacy = yield* load(
+        'runner-legacy',
+        JSON.stringify({ minterDir: '/srv/old', minterRuntimeDir: '/run/old' })
+      )
+
+      expect(legacy.box.runnerDir).toBe('/srv/old')
+      expect(
+        (yield* load(
+          'runner-both',
+          JSON.stringify({ runnerDir: '/srv/ci', minterDir: '/srv/old' })
+        )).box.runnerDir
+      ).toBe('/srv/ci')
+    })
+  )
+
   it.live('refuses an unknown key, a repository named twice, and a name not lowercase', () =>
     Effect.gen(function* () {
       const typo = yield* load('typo', JSON.stringify({ prot: 1 })).pipe(Effect.flip)

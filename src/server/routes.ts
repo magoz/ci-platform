@@ -8,25 +8,14 @@ import {
   HttpServerResponse
 } from 'effect/http'
 import type { Health } from '../api/health.ts'
-import {
-  ApiError,
-  ApiErrorReason,
-  BoxHintsAnswer,
-  EntryLog,
-  MergeBody,
-  MoveBody,
-  UrgentBody
-} from '../api/merges.ts'
-import { BoxHints, hintFor } from '../box/hints.ts'
+import { ApiError, ApiErrorReason, EntryLog, MergeBody, MoveBody } from '../api/merges.ts'
 import { resolveRepo } from '../api/repo.ts'
 import type { MoveTo } from '../api/merges.ts'
 import { Status, StatusEntry, StatusQueue } from '../api/status.ts'
 import type { GitHubStatus, TmEntry } from '../api/status.ts'
-import { boxQueue, entriesView, gateFileOf, inMinterOrder, queueMerges } from '../box/queue.ts'
+import { boxQueue, entriesView, gateFileOf, queueMerges } from '../box/queue.ts'
 import { reviewDescription } from '../gate/request.ts'
 import type { GateRequest } from '../gate/request.ts'
-import { GitHub } from '../github/api.ts'
-import { GitHubRequestFailed } from '../github/errors.ts'
 import { GitHubTransport } from '../github/transport.ts'
 import type { GitHubUsage } from '../github/transport.ts'
 import { RepoName } from '../github/types.ts'
@@ -247,7 +236,7 @@ const withTm = (
 
 /**
  * `GET /api/status`: the queues (Panel's `MergeQueue`s, tm.sh's entries after `merge-queue`'s),
- * `merge-queue`'s GitHub use, and the box's CI where a minter runs.
+ * `merge-queue`'s GitHub use, and the box's CI where a runner is installed.
  */
 export const statusRoute = (info: ServiceInfo) =>
   HttpRouter.add(
@@ -294,7 +283,7 @@ export const statusRoute = (info: ServiceInfo) =>
             : Effect.map(boxStatus.gateStages(file), stages => ({ ...merge, stages }))
         })
 
-        const minter = yield* boxStatus.minterQueue
+        const listener = yield* boxStatus.listenerQueue
 
         const status: Types.Mutable<Status> = {
           version: info.version,
@@ -303,13 +292,10 @@ export const statusRoute = (info: ServiceInfo) =>
           queues: withTm(viewQueues(state, now), tm)
         }
 
-        // The box's waiting runs in the minter's order: the one queue's, not sorted here.
-        if (Option.isSome(box)) {
-          status.box = { ...box.value, waiting: inMinterOrder(box.value.waiting, minter.file) }
-        }
+        if (Option.isSome(box)) status.box = box.value
 
         const queue = boxQueue({
-          ...minter,
+          listener,
           now,
           runs: Option.match(box, {
             onNone: () => [],
@@ -467,72 +453,9 @@ export const moveRoute = (info: ServiceInfo) =>
     )
   )
 
-/**
- * Run `run` of `repo` exists and has not finished: one read of it (`merge-queue`'s GitHub budget).
- * None: refused 404; finished: refused 409 (a hint would name a run the minter never sees again).
- */
-const liveRun = (repo: RepoName, run: number) =>
-  Effect.gen(function* () {
-    const github = yield* GitHub
-
-    const found = yield* github.run(repo, run).pipe(
-      Effect.catchIf(
-        error => error instanceof GitHubRequestFailed && error.status === 404,
-        () =>
-          new RequestRefused({
-            status: 404,
-            reason: 'NOT_FOUND',
-            detail: `${repo} has no run ${run}: hint a run of its own`
-          })
-      )
-    )
-
-    if (found.status === 'completed') {
-      return yield* new RequestRefused({
-        status: 409,
-        reason: 'RUN_FINISHED',
-        detail: `run ${run} of ${repo} already finished (${found.conclusion ?? 'no conclusion'})`
-      })
-    }
-  })
-
-/**
- * `POST /api/box/urgent`: a run hinted urgent to the minter by hand (or that hint dropped); answers
- * the hints now, and whether the file holds them. The repository is one of the service's (a hint
- * for another would be followed by no queue it shows); the run, one not finished (`liveRun`; a
- * clear reads nothing).
- */
-export const urgentRoute = (info: ServiceInfo) =>
-  HttpRouter.add(
-    'POST',
-    '/api/box/urgent',
-    answer(
-      info,
-      'write',
-      Effect.gen(function* () {
-        const hints = yield* BoxHints
-        const body = yield* HttpServerRequest.schemaBodyJson(UrgentBody)
-        const repo = yield* repoOf(body.repo, info.repos)
-
-        if (body.clear === true) {
-          return yield* HttpServerResponse.schemaJson(BoxHintsAnswer)(
-            yield* hints.clear(repo, body.run)
-          )
-        }
-
-        yield* liveRun(repo, body.run)
-
-        return yield* HttpServerResponse.schemaJson(BoxHintsAnswer)(
-          yield* hints.urgent(repo, body.run, body.hours ?? hintFor / 3600)
-        )
-      })
-    )
-  )
-
 /** Every route the service serves. */
 export const routes = (info: ServiceInfo) =>
   Layer.mergeAll(
-    urgentRoute(info),
     healthRoute(info),
     statusRoute(info),
     mergeRoute(info),

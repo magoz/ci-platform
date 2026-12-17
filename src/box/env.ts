@@ -1,9 +1,10 @@
-import { Option } from 'effect'
+import { listenerSets } from './github.ts'
+import type { BoxLabels } from './github.ts'
 
-// The box's `config.env` as `merge-queue` reads it (box `ci-runner/config.env`): the minter's
+// The box's `config.env` as `merge-queue` reads it (box `ci-runner/config.env`): the runner's
 // shell sources it, the listener parses it the same way.
 
-/** `KEY=value` lines (`'…'` or `"…"` quoted, `#` comments), as the minter's shell sources them. */
+/** `KEY=value` lines (`'…'` or `"…"` quoted, `#` comments), as the runner's shell sources them. */
 export const parseEnv = (text: string): ReadonlyMap<string, string> =>
   new Map(
     text.split('\n').flatMap(line => {
@@ -18,39 +19,35 @@ export const parseEnv = (text: string): ReadonlyMap<string, string> =>
     })
   )
 
-/**
- * `CI_LISTENER_SLOTS`: slot numbers (1-19) and ranges (`13-16`), spaces or commas apart, as the
- * box reads it; none when a part is not one (the box then gives the listener every slot).
- */
-export const listenerSlotsOf = (value: string): Option.Option<ReadonlyArray<number>> => {
-  const slots = new Set<number>()
-
-  for (const field of value.split(/[\s,]+/u).filter(Boolean)) {
-    const match = /^(\d{1,2})(?:-(\d{1,2}))?$/u.exec(field)
-    const low = Number(match?.[1])
-    const high = Number(match?.[2] ?? match?.[1])
-
-    if (match === null || low < 1 || high > 19 || low > high) return Option.none()
-
-    for (let slot = low; slot <= high; slot++) slots.add(slot)
-  }
-
-  return Option.some([...slots].toSorted((left, right) => left - right))
+/** The listener's settings the box status reads, with the listener's own defaults. */
+export type RunnerConfig = {
+  /** `CI_LISTENER_REPOS`: the repositories it serves (`owner/name`). */
+  readonly repos: ReadonlyArray<string>
+  /** `CI_SLOTS`: the slots that may run a job (16 when unset, as the listener reads it). */
+  readonly slots: number
+  /** Its scale sets (`CI_LISTENER_REPOS`, `CI_LISTENER_SET_TAG`): what a box job asks for. */
+  readonly labels: BoxLabels
 }
 
-/**
- * How many slots the minter answers: those up to `CI_SLOTS` (16 when unset) that
- * `CI_LISTENER_SLOTS` does not give the listener. A `CI_LISTENER_SLOTS` the box cannot read gives
- * the listener every slot (it fails closed): none. From step 4d's split, none (box ci-runner.md §
- * The listener, Step 4).
- */
-export const minterOwnSlots = (env: ReadonlyMap<string, string>) => {
-  const total = Number(env.get('CI_SLOTS') ?? '16')
-  const slots = Number.isInteger(total) && total >= 0 ? total : 16
+const count = (value: string | undefined, fallback: number) => {
+  const parsed = Number(value?.trim())
 
-  return Option.match(listenerSlotsOf(env.get('CI_LISTENER_SLOTS') ?? ''), {
-    onNone: () => 0,
-    onSome: given =>
-      Array.from({ length: slots }, (_, at) => at + 1).filter(slot => !given.includes(slot)).length
-  })
+  return value !== undefined && value.trim() !== '' && Number.isInteger(parsed) && parsed >= 0
+    ? parsed
+    : fallback
+}
+
+/** `config.env`'s text as the box status reads it. */
+export const runnerConfig = (text: string): RunnerConfig => {
+  const env = parseEnv(text)
+
+  const repos = (env.get('CI_LISTENER_REPOS') ?? '')
+    .split(/\s+/u)
+    .filter(repo => /^[\w.-]+\/[\w.-]+$/u.test(repo))
+
+  return {
+    repos,
+    slots: count(env.get('CI_SLOTS'), 16),
+    labels: listenerSets(repos, env.get('CI_LISTENER_SET_TAG') ?? '')
+  }
 }

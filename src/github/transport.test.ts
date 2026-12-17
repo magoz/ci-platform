@@ -77,30 +77,6 @@ describe('GitHubTransport', () => {
     })
   )
 
-  it.effect("asks a seeded GET with the seed's ETag, and a 304 answers the seed's body", () =>
-    Effect.gen(function* () {
-      const { transport, requests } = yield* setup({
-        [`GET ${path}`]: [
-          { status: 304, headers: { etag: 'W/"m1"' } },
-          { status: 304, headers: { etag: 'W/"m1"' } }
-        ]
-      })
-
-      const seed = { etag: 'W/"m1"', body: { number: 7 } }
-      const first = yield* transport.request({ ...get, seed })
-      // Kept now: a later seed is not needed (nor used).
-      const again = yield* transport.request({ ...get, seed: { etag: 'W/"other"', body: {} } })
-
-      expect(first).toEqual({ status: 200, body: Option.some({ number: 7 }) })
-      expect(again).toEqual({ status: 200, body: Option.some({ number: 7 }) })
-      expect((yield* requests).map(request => request.ifNoneMatch)).toEqual([
-        Option.some('W/"m1"'),
-        Option.some('W/"m1"')
-      ])
-      expect((yield* transport.usage).used).toBe(0)
-    })
-  )
-
   it.effect('keeps no more answers than its ETag cache holds, dropping the oldest', () =>
     Effect.gen(function* () {
       const other = 'repos/acme/web/pulls/6'

@@ -81,7 +81,7 @@ export const Entry = Schema.Struct({
   id: Schema.String,
   request: GateRequest,
   lane: QueueLane,
-  /** Unused, always null: the minter's classes come from hints, not from here (ADR 0002). */
+  /** Unused, always null: kept so stored entries still read. */
   boxPriority: Schema.NullOr(Schema.String),
   enqueuedAt: Schema.Number,
   stage: GateStage,

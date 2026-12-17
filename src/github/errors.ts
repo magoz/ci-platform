@@ -27,7 +27,7 @@ export class GitHubUnexpected extends Schema.TaggedError<GitHubUnexpected>()('Gi
 
 /**
  * No request goes out until `until` (epoch milliseconds): GitHub's rate limit is near or spent (the
- * owner's quota, shared with the minter and Panel), or GitHub asked to back off.
+ * owner's quota, shared with the listener and Panel), or GitHub asked to back off.
  */
 export class GitHubRateLimited extends Schema.TaggedError<GitHubRateLimited>()(
   'GitHubRateLimited',

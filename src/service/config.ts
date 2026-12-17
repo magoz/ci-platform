@@ -20,7 +20,12 @@ export const ServiceConfigFile = Schema.Struct({
   ),
   port: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))),
   stateDir: Schema.optionalKey(Schema.String),
-  /** The minter's install (`config.env`), its runtime folder, and tm.sh's status folder. */
+  /** The runner's install (`config.env`), the listener's runtime folder, tm.sh's status folder. */
+  runnerDir: Schema.optionalKey(Schema.String),
+  /**
+   * The names before 0.1.4, still read so a config that sets them loads: `minterDir` is
+   * `runnerDir` when that is not set; `minterRuntimeDir` (the retired minter's) is ignored.
+   */
   minterDir: Schema.optionalKey(Schema.String),
   minterRuntimeDir: Schema.optionalKey(Schema.String),
   listenerRuntimeDir: Schema.optionalKey(Schema.String),
@@ -101,8 +106,7 @@ export const configPaths = (
     legacyFile: path.join(configHome, 'merge-queue', 'config.json'),
     legacyState: path.join(stateHome, 'merge-queue'),
     box: {
-      minterDir: '/opt/ci-runner',
-      minterRuntimeDir: path.join(runtimeHome, 'ci-runner'),
+      runnerDir: '/opt/ci-runner',
       listenerRuntimeDir: path.join(runtimeHome, 'box-listener'),
       tmStatusDir: path.join(cacheHome, 'tm'),
       proc: '/proc'
@@ -163,8 +167,7 @@ export const resolveServiceConfig = (
     identity: written.identity ?? { name: 'merge-queue', email: 'merge-queue@localhost' },
     tokenFile: defaults.tokenFile,
     box: {
-      minterDir: written.minterDir ?? defaults.box.minterDir,
-      minterRuntimeDir: written.minterRuntimeDir ?? defaults.box.minterRuntimeDir,
+      runnerDir: written.runnerDir ?? written.minterDir ?? defaults.box.runnerDir,
       listenerRuntimeDir: written.listenerRuntimeDir ?? defaults.box.listenerRuntimeDir,
       tmStatusDir:
         written.tmStatus === true ? (written.tmStatusDir ?? defaults.box.tmStatusDir) : null,

@@ -41,9 +41,8 @@ export const RepoConfig = Schema.Struct({
     Schema.Struct({ job: Schema.String, smokeStep: Schema.NullOr(Schema.String) })
   ),
   /**
-   * The minter's runner labels (box's `ci-runner/config.env`: `CI_DEMAND_LABEL`, `CI_LIGHT_LABEL`):
-   * a run is admitted when a job on a full runner starts; a light job starts at once and is not
-   * the run's admission.
+   * The retired minter's runner labels (box's `CI_DEMAND_LABEL`, `CI_LIGHT_LABEL`): nothing serves
+   * them now; a gate run whose jobs ask for them stalls, said as such (`poolOf`).
    */
   runnerLabels: Schema.Struct({ full: Schema.String, light: Schema.String }),
   /**

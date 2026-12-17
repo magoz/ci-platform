@@ -1,12 +1,11 @@
-import { Clock, Context, Effect, Layer, Option, Ref, Schema, Semaphore } from 'effect'
-import type { Types } from 'effect'
+import { Clock, Context, Effect, Layer, Option, Ref, Semaphore } from 'effect'
+import type { Schema, Types } from 'effect'
 import type {
   BoxSummary,
   CiBox,
   CiFailure,
   CiListenerBudgets,
   CiRun,
-  CiRunKey,
   WorkflowStage
 } from '../api/box.ts'
 import type { TmEntry } from '../api/status.ts'
@@ -15,7 +14,7 @@ import type { GitHubError } from '../github/errors.ts'
 import { GitHubTransport } from '../github/transport.ts'
 import type { GitHubUsage } from '../github/transport.ts'
 import { BoxFiles } from './files.ts'
-import type { HostReading, MinterState } from './files.ts'
+import type { HostReading } from './files.ts'
 import {
   annotationsPath,
   boxJobs,
@@ -24,113 +23,39 @@ import {
   failureCause,
   finishedListPath,
   isFailure,
-  isLive,
   jobClass,
   jobListPath,
-  listenerSets,
   parseAnnotations,
   parseJobList,
   parseRun,
   parseRunList,
-  parseRunnerList,
   prOf,
   runClass,
-  runListPath,
-  runnerListPath,
   runningSince,
   runPath,
   runUrl,
   timeOf
 } from './github.ts'
-import type { BoxJob, BoxLabels, BoxRun, BoxRunner } from './github.ts'
+import type { BoxJob, BoxLabels, BoxRun } from './github.ts'
 import { tmEntries, tmStatuses } from './tm.ts'
 import { contentsPath, parseContents, workflowStages } from './workflow.ts'
-import { minterOwnSlots, parseEnv } from './env.ts'
-import { parseMinterQueue } from './queue.ts'
-import type { MinterHeartbeat, MinterQueueFile } from './queue.ts'
+import { runnerConfig } from './env.ts'
+import type { RunnerConfig } from './env.ts'
 import { listenerDenial, listenerFresh, listenerRuns, parseListenerQueue } from './listener.ts'
-import type { ListenerQueueFile } from './listener.ts'
+import type { ListenerQueueFile, ListenerRun } from './listener.ts'
 
-// The box's CI for `GET /api/status` (moved from Panel's `src/lib/data/panel/ci.ts`). Box-local
-// first: the minter's admission and its kept GitHub answers (it polls every 10-15 s with ETags:
-// `merge-queue` asks GitHub nothing for them while it does), `/proc/pressure`, tm.sh's status
-// files. GitHub itself only for what the minter never reads, each a conditional request through
-// `merge-queue`'s transport (304s are free; the owner's quota is shared; the minter's ETag seeds a
-// path it kept): finished runs (once a minute while someone looks), a failed run's jobs and
-// annotations (once per run), a pull request run's number (once per run), a shown run's workflow
-// file at its commit (its stages: once per file and commit); and, while the minter has not polled
-// for a minute, the lists and the admitted runs' jobs it would have read.
+// The box's CI for `GET /api/status` (moved from Panel's `src/lib/data/panel/ci.ts`): the runs the
+// listener holds (its `queue.json`, admitted and waiting, in its order), the runner's `config.env`,
+// `/proc/pressure` and tm.sh's status files on this machine; from GitHub, each a conditional
+// request through `merge-queue`'s transport (a 304 costs nothing; the owner's quota is shared, the
+// dashboard asks within a third of `merge-queue`'s budget): each held run and its jobs (again at
+// most every 10 s, while someone looks), finished runs (once a minute), a failed run's jobs and
+// annotations (once per run), a shown run's workflow file at its commit (its stages: once per file
+// and commit).
 
-/** The minter's settings read (`config.env`), with its defaults for the missing. */
-export type MinterConfig = {
-  readonly repos: ReadonlyArray<string>
-  readonly slots: number
-  /** The slots it answers itself (`minterOwnSlots`): 0 from box step 4d's split. */
-  readonly ownSlots: number
-  /** `CI_FULL_RUNS`, or what the minter admits now (`full-runs`: one under the memory guard). */
-  readonly fullRuns: number
-  readonly fastRuns: number
-  readonly labels: BoxLabels
-  /** Its runners' names start `<prefix>-` (`box-3-1796723928`). */
-  readonly prefix: string
-  /** The listener's runners' (`CI_LISTENER_PREFIX`: `boxl-14-1796860618`). */
-  readonly listenerPrefix: string
-}
-
-const count = (value: string | undefined, fallback: number) => {
-  const parsed = Number(value?.trim())
-
-  return value !== undefined && Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback
-}
-
-/** The minter's config and what it admits now; its own defaults where `config.env` is silent. */
-export const minterConfig = (state: Pick<MinterState, 'config' | 'fullRuns'>): MinterConfig => {
-  const env = parseEnv(state.config)
-  const repos = (env.get('CI_REPOS') ?? env.get('CI_REPO') ?? '').split(/\s+/u).filter(Boolean)
-  const configured = count(env.get('CI_FULL_RUNS'), 1)
-
-  return {
-    repos: repos.filter(repo => /^[\w.-]+\/[\w.-]+$/u.test(repo)),
-    slots: count(env.get('CI_SLOTS'), 0),
-    ownSlots: minterOwnSlots(env),
-    // The minter writes `full-runs` only while configured past one: a stale file says nothing then.
-    fullRuns: configured > 1 ? Math.min(configured, count(state.fullRuns, configured)) : configured,
-    fastRuns: count(env.get('CI_FAST_RUNS'), 1),
-    labels: {
-      full: env.get('CI_DEMAND_LABEL') ?? 'box',
-      light: env.get('CI_LIGHT_LABEL') ?? 'box-light',
-      sets: listenerSets(
-        (env.get('CI_LISTENER_REPOS') ?? '').split(/\s+/u).filter(Boolean),
-        env.get('CI_LISTENER_SET_TAG') ?? ''
-      )
-    },
-    prefix: env.get('CI_NAME_PREFIX') ?? 'box',
-    listenerPrefix: env.get('CI_LISTENER_PREFIX') ?? 'boxl'
-  }
-}
-
-const RunKeys = Schema.Array(Schema.Struct({ repo: Schema.String, id: Schema.Number }))
-
-const decodeRunKeys = Schema.decodeUnknownOption(Schema.fromJsonString(RunKeys))
-
-/** `admitted.json` / `skipped.json`: `[{ repo, id }]`; unreadable as none. */
-export const parseRunKeys = (text: string): ReadonlyArray<CiRunKey> =>
-  Option.getOrElse(decodeRunKeys(text), () => [])
-
-const keyOf = (repo: string, id: number) => `${repo}#${id}`
-
-/**
- * Admitted runs of a repository the minter no longer mints for (renamed, or dropped from
- * `CI_REPOS`): no runner of its will take their jobs, yet each holds a slot. It reflects
- * `config.env` as written: with no readable `CI_REPOS` it says nothing (a config `merge-queue`
- * cannot read is no evidence that every admitted run is stranded).
- */
-export const strandedRuns = (admitted: ReadonlyArray<CiRunKey>, config: MinterConfig) =>
-  config.repos.length === 0 ? [] : admitted.filter(key => !config.repos.includes(key.repo))
-
-/** A run of the minter's lists with its jobs (none when they were never read). */
-export type LiveRun = {
-  readonly repo: string
+/** A run the listener holds, as GitHub last answered for it (its jobs: none until read). */
+export type HeldRun = {
+  readonly held: ListenerRun
   readonly run: BoxRun
   readonly jobs: ReadonlyArray<BoxJob> | undefined
 }
@@ -145,6 +70,8 @@ export type RunFacts = {
   readonly stages: (repo: string, run: BoxRun) => ReadonlyArray<WorkflowStage> | undefined
 }
 
+const keyOf = (repo: string, id: number) => `${repo}#${id}`
+
 const runPr = (repo: string, run: BoxRun, facts: RunFacts) =>
   prOf(run) ?? (eventOf(run) === 'pull_request' ? facts.pr(repo, run.id) : undefined)
 
@@ -152,20 +79,15 @@ const runTitle = (repo: string, run: BoxRun, pr: number | undefined, facts: RunF
   (eventOf(run) === 'gate' && pr !== undefined ? facts.gateTitle(repo, pr) : undefined) ??
   run.display_title
 
-const toCiRun = (
-  live: LiveRun,
-  jobs: ReadonlyArray<BoxJob>,
-  labels: BoxLabels,
-  facts: RunFacts
-): CiRun | undefined => {
-  const { repo, run } = live
-  const runClassOf = runClass(jobs, labels)
-  const startedAt = timeOf(run.run_started_at)
-
-  if (runClassOf === undefined || startedAt === undefined) return undefined
-
+/**
+ * A held run's row: GitHub's run, its jobs on the box once read (else the listener's), its lane
+ * from its jobs' sets (else the listener's).
+ */
+export const toCiRun = (entry: HeldRun, labels: BoxLabels, facts: RunFacts): CiRun => {
+  const { held, run, jobs } = entry
+  const repo = held.repo
   const pr = runPr(repo, run, facts)
-  const since = runningSince(jobs, labels)
+  const since = jobs === undefined ? undefined : runningSince(jobs, labels)
 
   const row: Types.Mutable<CiRun> = {
     repo,
@@ -174,9 +96,9 @@ const toCiRun = (
     event: eventOf(run),
     branch: run.head_branch ?? '',
     title: runTitle(repo, run, pr, facts),
-    class: runClassOf,
-    startedAt,
-    jobs: boxJobs(jobs, labels)
+    class: (jobs === undefined ? undefined : runClass(jobs, labels)) ?? held.lane,
+    startedAt: timeOf(run.run_started_at) ?? held.firstSeen,
+    jobs: jobs === undefined ? held.jobs : boxJobs(jobs, labels)
   }
 
   if (pr !== undefined) row.pr = pr
@@ -196,85 +118,29 @@ const toCiRun = (
   return row
 }
 
-const byStart = (left: CiRun, right: CiRun) =>
-  left.startedAt - right.startedAt || left.id - right.id
+/** The slots holding one of the listener's runners: its starting and running jobs. */
+export const heldSlots = (file: ListenerQueueFile) =>
+  Object.values(file.classes).reduce(
+    (total, each) => total + each.starting.length + each.running.length,
+    0
+  )
 
 /**
- * The admitted runs (`running`, oldest first, each with its jobs on the box) and those waiting:
- * runs with a job for the box still queued or running, neither admitted nor skipped, oldest first
- * (the admission's own order). A run listed twice (it moved between lists) counts once.
- */
-export const ciRuns = (
-  live: ReadonlyArray<LiveRun>,
-  admission: {
-    readonly admitted: ReadonlyArray<CiRunKey>
-    readonly skipped: ReadonlyArray<CiRunKey>
-  },
-  labels: BoxLabels,
-  facts: RunFacts
-) => {
-  const admitted = new Set(admission.admitted.map(({ repo, id }) => keyOf(repo, id)))
-  const skipped = new Set(admission.skipped.map(({ repo, id }) => keyOf(repo, id)))
-  const seen = new Set<string>()
-  const running: Array<CiRun> = []
-  const waiting: Array<CiRun> = []
-
-  for (const entry of live) {
-    const key = keyOf(entry.repo, entry.run.id)
-
-    if (seen.has(key) || entry.jobs === undefined) continue
-
-    seen.add(key)
-
-    const row = toCiRun(entry, entry.jobs, labels, facts)
-
-    if (row === undefined) continue
-
-    if (admitted.has(key)) {
-      running.push(row)
-    } else if (
-      !skipped.has(key) &&
-      entry.jobs.some(job => jobClass(job, labels) !== undefined && isLive(job))
-    ) {
-      waiting.push(row)
-    }
-  }
-
-  return { running: running.toSorted(byStart), waiting: waiting.toSorted(byStart) }
-}
-
-/**
- * The machine's strip: slots running a job (the minter's runners GitHub calls busy, every
- * repository's) out of `CI_SLOTS`, the admitted runs by queue out of their caps (a stranded run
- * counted as full: it holds an admission, and its class is not known), the host's CPU and memory
- * pressure (`some`) and swap in use.
+ * The machine's strip: the slots holding one of the listener's runners out of `CI_SLOTS`, the
+ * listener's classes against their budgets and its history (a fresh queue only: none while it
+ * does not run), the host's CPU and memory pressure (`some`) and swap in use.
  */
 export const ciBox = (
-  config: MinterConfig,
-  running: ReadonlyArray<CiRun>,
-  stranded: ReadonlyArray<CiRunKey>,
-  runners: ReadonlyArray<BoxRunner>,
+  config: RunnerConfig,
   reading: HostReading,
   listener: Option.Option<ListenerQueueFile> = Option.none()
 ): CiBox => {
   const box: Types.Mutable<CiBox> = {
     slots: {
-      used: runners.filter(
-        runner =>
-          runner.busy &&
-          (runner.name.startsWith(`${config.prefix}-`) ||
-            runner.name.startsWith(`${config.listenerPrefix}-`))
-      ).length,
+      used: Option.match(listener, { onNone: () => 0, onSome: heldSlots }),
       cap: config.slots
-    },
-    full: {
-      used: running.filter(run => run.class === 'full').length + stranded.length,
-      cap: config.fullRuns
-    },
-    light: { used: running.filter(run => run.class === 'light').length, cap: config.fastRuns }
+    }
   }
-
-  box.minterSlots = config.ownSlots
 
   const budgets = listenerBudgets(listener)
 
@@ -332,7 +198,7 @@ export const listenerBudgets = (
     })
   })
 
-/** A finished run of one of the minter's repositories. */
+/** A finished run of one of the listener's repositories. */
 export type FinishedRun = { readonly repo: string; readonly run: BoxRun }
 
 const finishedAt = ({ run }: FinishedRun) => timeOf(run.updated_at) ?? 0
@@ -394,9 +260,9 @@ export type GateFile = { readonly repo: string; readonly path: string; readonly 
 
 export type BoxStatusOperations = {
   /**
-   * The box's CI now; none off the box (no minter). Shared for 10 s by everyone asking.
-   * `gateTitle` names a gated pull request's title (the gate run's own title is `verify`);
-   * `gateFiles` the gate workflows whose stages to learn (`gateStages`).
+   * The box's CI now; none where no runner is installed (no `config.env`). Shared for 10 s by
+   * everyone asking. `gateTitle` names a gated pull request's title (the gate run's own title is
+   * `verify`); `gateFiles` the gate workflows whose stages to learn (`gateStages`).
    */
   readonly summary: (
     gateTitle: (repo: string, pr: number) => string | undefined,
@@ -418,17 +284,11 @@ export type BoxStatusOperations = {
   readonly gateStages: (file: GateFile) => Effect.Effect<ReadonlyArray<WorkflowStage> | undefined>
   /** tm.sh's entries, from its status files; none without its folder. */
   readonly tmEntries: Effect.Effect<ReadonlyArray<TmEntry>>
-  /** The minter's box queue and heartbeat and the listener's queue, read now, parsed. */
-  readonly minterQueue: Effect.Effect<{
-    readonly file: Option.Option<MinterQueueFile>
-    readonly heartbeat: Option.Option<MinterHeartbeat>
-    readonly listener: Option.Option<ListenerQueueFile>
-    /** The slots the minter answers (`config.env`); none without it. */
-    readonly minterSlots: Option.Option<number>
-  }>
+  /** The listener's queue.json, read now, parsed; none where it never wrote one. */
+  readonly listenerQueue: Effect.Effect<Option.Option<ListenerQueueFile>>
 }
 
-/** The box's CI, read from the minter's files and GitHub (moved from Panel). */
+/** The box's CI, read from the listener's queue, the box's files and GitHub (moved from Panel). */
 export class BoxStatus extends Context.Service<BoxStatus, BoxStatusOperations>()(
   '@merge-queue/BoxStatus'
 ) {}
@@ -443,9 +303,6 @@ export const boxShare = 1 / 3
 export const boxMayAsk = (usage: GitHubUsage, now: number) =>
   usage.used < usage.budget * boxShare && !Option.exists(usage.blockedUntil, until => until > now)
 
-/** Kept answers older than this (the minter stopped polling) are read from GitHub instead. */
-export const minterFresh = 60_000
-
 /** Finished runs are read at most this often (only while someone looks). */
 export const finishedEvery = 60_000
 
@@ -454,8 +311,6 @@ export const tipGoneEvery = 10 * 60_000
 
 /** One summary serves every asker for this long. */
 export const summaryEvery = 10_000
-
-const liveStatuses = ['queued', 'pending', 'in_progress'] as const
 
 /** The answers kept per run, at most this many (the oldest go first). */
 const cacheSize = 512
@@ -526,12 +381,17 @@ export const makeBoxStatus = Effect.gen(function* () {
   }>({ at: Number.NEGATIVE_INFINITY, runs: new Map() })
 
   // Kept per run (the latest `cacheSize`): its PR number, whether it ran on the box, why it failed,
-  // and its jobs as `merge-queue` read them itself (a run the minter has not read yet). A failed
-  // read is kept as such until `finishedEvery` later, never retried on every summary.
-  const prs = new Map<string, Lookup<number | undefined>>()
-  const boxRuns = new Map<string, boolean>()
+  // and GitHub's last answer for a held run and its jobs (shown while a read fails). A failed read
+  // is kept as such until `finishedEvery` later, never retried on every summary.
+  const prs = new Map<string, number | undefined>()
+  const boxRuns = new Map<string, Lookup<boolean>>()
   const failures = new Map<string, FailureLookup>()
-  const ownJobs = new Map<string, { readonly at: number; readonly body: Schema.Json }>()
+
+  const heldReads = new Map<
+    string,
+    { readonly run: BoxRun; readonly jobs: ReadonlyArray<BoxJob> | undefined }
+  >()
+
   // A workflow file's blob at a run's commit (`<repo>:<path>@<sha>`), and its jobs by blob
   // (`<repo>:<path>#<blob>`): a file read once per commit, parsed once per content.
   const workflowBlobs = new Map<string, Lookup<string | undefined>>()
@@ -560,203 +420,89 @@ export const makeBoxStatus = Effect.gen(function* () {
   const shareLeft = (now: number) => Effect.map(transport.usage, usage => boxMayAsk(usage, now))
 
   /**
-   * One summary's way to GitHub: none while the minter backs off after a rate limit (the quota is
-   * shared) or once the dashboard's share of `merge-queue`'s budget is used (each ask checks), else
-   * a conditional read seeded with the minter's ETag for the path, so a first read of an unchanged
-   * answer is free too. A failed or skipped read is none: the minter's kept answer stands in.
+   * One summary's way to GitHub: none once the dashboard's share of `merge-queue`'s budget is used
+   * (each ask checks), else a conditional read (the transport keeps each path's ETag: an unchanged
+   * answer is a free 304). A failed or skipped read is none.
    */
-  const asker = (state: MinterState, now: number) => {
-    const minterAllows = state.backoffUntil === undefined || state.backoffUntil <= now
-
-    const ask = (path: string) =>
-      Effect.gen(function* () {
-        if (!minterAllows || !(yield* shareLeft(now))) return Option.none<Schema.Json>()
-
-        const kept = yield* files.answer(path)
-
-        const seed = Option.flatMap(kept, ({ body, etag }) =>
-          etag === undefined ? Option.none() : Option.some({ etag, body })
-        )
-
-        return yield* transport
-          .request({ method: 'GET', path, seed: Option.getOrUndefined(seed) })
-          .pipe(
-            Effect.map(response => response.body),
-            Effect.orElseSucceed(() => Option.none<Schema.Json>())
-          )
-      })
-
-    // A read whose failure says whether to try again: GitHub's final word on the path (a 4xx but
-    // a rate limit's 429, a body that is not the resource) is `gone`; one not asked, or failed in a
-    // way that passes (no answer, a 5xx, a rate limit, the budget), `later`.
-    const read = (path: string) =>
-      Effect.gen(function* () {
-        if (!minterAllows || !(yield* shareLeft(now))) return later
-
-        return yield* transport.request({ method: 'GET', path }).pipe(
-          Effect.map((response): FileRead =>
-            Option.match(response.body, {
-              onNone: () => gone,
-              onSome: body => ({ kind: 'body', body })
-            })
-          ),
-          Effect.catch(error => Effect.succeed(isFinal(error) ? gone : later))
-        )
-      })
-
-    return { minterAllows, ask, read }
-  }
-
-  type Ask = ReturnType<typeof asker>['ask']
-
-  type Read = ReturnType<typeof asker>['read']
-
-  const kept = (path: string) =>
-    Effect.map(files.answer(path), answer => Option.map(answer, ({ body }) => body))
-
-  /** The minter's answer while it polls; else GitHub's, the minter's when GitHub has none. */
-  const answer = (path: string, fresh: boolean, ask: Ask) =>
-    fresh ? kept(path) : ask(path).pipe(Effect.filterOrElse(Option.isSome, () => kept(path)))
-
-  const liveRuns = (
-    config: MinterConfig,
-    admitted: ReadonlyArray<CiRunKey>,
-    fresh: boolean,
-    ask: Ask,
-    now: number,
-    listened: ReadonlySet<string> = new Set()
-  ) =>
+  const ask = (now: number) => (path: string) =>
     Effect.gen(function* () {
-      const isAdmitted = (repo: string, id: number) =>
-        admitted.some(key => key.repo === repo && key.id === id)
+      if (!(yield* shareLeft(now))) return Option.none<Schema.Json>()
 
-      // The minter's jobs of a run while it polls (and of a waiting run always: they only place it
-      // in the queue); an admitted run's from GitHub once it stopped. A run the minter has not
-      // read (queued after its last poll) is read from GitHub, again at most once a minute.
-      const jobsOf = (repo: string, run: BoxRun) =>
-        Effect.gen(function* () {
-          const path = jobListPath(repo, run.id, run.run_attempt)
-          const minters = yield* kept(path)
-
-          // A run the listener holds the minter read once and no longer (its jobs ask for no label
-          // of the minter's): its jobs from GitHub, at most once a minute.
-          if (
-            Option.isSome(minters) &&
-            (fresh || !isAdmitted(repo, run.id)) &&
-            !listened.has(keyOf(repo, run.id))
-          ) {
-            return Option.getOrUndefined(parseJobList(minters.value))
-          }
-
-          const key = keyOf(repo, run.id)
-          const own = ownJobs.get(key)
-
-          if (Option.isNone(minters) && own !== undefined && now - own.at < finishedEvery) {
-            return Option.getOrUndefined(parseJobList(own.body))
-          }
-
-          const read = yield* ask(path)
-
-          if (Option.isSome(read)) remember(ownJobs, key, { at: now, body: read.value })
-
-          const body = Option.isSome(read)
-            ? read
-            : Option.orElse(minters, () => Option.fromNullishOr(own?.body))
-
-          return Option.getOrUndefined(Option.flatMap(body, parseJobList))
-        })
-
-      const perRepo = yield* Effect.forEach(
-        config.repos,
-        repo =>
-          Effect.gen(function* () {
-            const lists = yield* Effect.forEach(liveStatuses, status =>
-              answer(runListPath(repo, status), fresh, ask)
-            )
-
-            const runs = lists.flatMap(body =>
-              Option.getOrElse(Option.flatMap(body, parseRunList), () => [])
-            )
-
-            const listed = new Set(runs.map(run => run.id))
-
-            // An admitted run GitHub's lists left out for a moment: the minter read it alone.
-            const missing = yield* Effect.forEach(
-              admitted.filter(key => key.repo === repo && !listed.has(key.id)),
-              key =>
-                Effect.map(answer(runPath(repo, key.id), fresh, ask), body =>
-                  Option.toArray(Option.flatMap(body, parseRun)).filter(
-                    run => run.status !== 'completed'
-                  )
-                )
-            )
-
-            return yield* Effect.forEach([...runs, ...missing.flat()], run =>
-              Effect.map(jobsOf(repo, run), (jobs): LiveRun => ({ repo, run, jobs }))
-            )
-          }),
-        { concurrency: 2 }
+      return yield* transport.request({ method: 'GET', path }).pipe(
+        Effect.map(response => response.body),
+        Effect.orElseSucceed(() => Option.none<Schema.Json>())
       )
-
-      return perRepo.flat()
     })
 
+  // A read whose failure says whether to try again: GitHub's final word on the path (a 4xx but a
+  // rate limit's 429, a body that is not the resource) is `gone`; one not asked, or failed in a way
+  // that passes (no answer, a 5xx, a rate limit, the budget), `later`.
+  const read = (now: number) => (path: string) =>
+    Effect.gen(function* () {
+      if (!(yield* shareLeft(now))) return later
+
+      return yield* transport.request({ method: 'GET', path }).pipe(
+        Effect.map((response): FileRead =>
+          Option.match(response.body, {
+            onNone: () => gone,
+            onSome: body => ({ kind: 'body', body })
+          })
+        ),
+        Effect.catch(error => Effect.succeed(isFinal(error) ? gone : later))
+      )
+    })
+
+  type Ask = ReturnType<typeof ask>
+
+  type Read = ReturnType<typeof read>
+
   /**
-   * The pull request of each pull request run shown: read once (the minter's answer when it kept
-   * one); a run with none remembered as such, a failed read tried again a minute later.
+   * Each run the listener holds, as GitHub answers it now (the run, then its attempt's jobs), else
+   * as it last did; a run never read yet is left out until it is.
    */
-  const learnPrs = (shown: ReadonlyArray<CiRun>, ask: Ask, now: number) =>
+  const heldRuns = (held: ReadonlyArray<ListenerRun>, asking: Ask) =>
     Effect.forEach(
-      shown.filter(
-        row =>
-          row.event === 'pull_request' &&
-          row.pr === undefined &&
-          !answered(prs.get(keyOf(row.repo, row.id)), now)
-      ),
-      row =>
+      held,
+      run =>
         Effect.gen(function* () {
-          const path = runPath(row.repo, row.id)
-          const minters = Option.flatMap(yield* kept(path), parseRun)
+          const key = keyOf(run.repo, run.id)
+          const known = heldReads.get(key)
+          const fresh = Option.flatMap(yield* asking(runPath(run.repo, run.id)), parseRun)
+          const found = Option.getOrUndefined(fresh) ?? known?.run
 
-          const read = Option.isSome(minters) ? minters : Option.flatMap(yield* ask(path), parseRun)
+          if (found === undefined) return []
 
-          remember(
-            prs,
-            keyOf(row.repo, row.id),
-            Option.match(read, {
-              onNone: (): Lookup<number | undefined> => ({ retryAt: now + finishedEvery }),
-              onSome: value => ({ value: value.pull_requests?.[0]?.number })
-            })
+          const jobs = Option.getOrUndefined(
+            Option.flatMap(
+              yield* asking(jobListPath(run.repo, run.id, found.run_attempt)),
+              parseJobList
+            )
           )
+
+          const entry = { run: found, jobs: jobs ?? known?.jobs }
+
+          remember(heldReads, key, entry)
+          remember(prs, key, prOf(found))
+
+          return [{ held: run, ...entry } satisfies HeldRun]
         }),
-      { concurrency: 2, discard: true }
-    )
+      { concurrency: 2 }
+    ).pipe(Effect.map(lists => lists.flat()))
 
   /**
    * The workflow file of each run shown, at its commit: read once (in the dashboard's share of the
    * budget, through `read`). GitHub's final word (no such file, one too large to send, 1 MB and
    * up: `encoding` none) is kept as no stages; a read that may pass is tried again a minute later.
    */
-  const learnStages = (
-    live: ReadonlyArray<LiveRun>,
-    shown: ReadonlyArray<CiRun>,
-    read: Read,
-    now: number
-  ) => {
-    const keys = new Set(shown.map(row => keyOf(row.repo, row.id)))
+  const learnStages = (held: ReadonlyArray<HeldRun>, read: Read, now: number) => {
     // One read per file and commit, however many runs share them.
     const asked = new Set<string>()
 
     return Effect.forEach(
-      live.filter(({ repo, run }) => {
-        const key = workflowKey(repo, run)
+      held.filter(entry => {
+        const key = workflowKey(entry.held.repo, entry.run)
 
-        if (
-          !keys.has(keyOf(repo, run.id)) ||
-          key === undefined ||
-          asked.has(key) ||
-          answered(workflowBlobs.get(key), now)
-        ) {
+        if (key === undefined || asked.has(key) || answered(workflowBlobs.get(key), now)) {
           return false
         }
 
@@ -764,7 +510,7 @@ export const makeBoxStatus = Effect.gen(function* () {
 
         return true
       }),
-      ({ repo, run }) =>
+      ({ held: { repo }, run }) =>
         Effect.gen(function* () {
           const key = workflowKey(repo, run)
 
@@ -837,34 +583,31 @@ export const makeBoxStatus = Effect.gen(function* () {
       { concurrency: 2, discard: true }
     )
 
-  const runners = (config: MinterConfig, fresh: boolean, ask: Ask) =>
-    Effect.map(
-      Effect.forEach(config.repos, repo => answer(runnerListPath(repo), fresh, ask), {
-        concurrency: 2
-      }),
-      bodies =>
-        bodies.flatMap(body => Option.getOrElse(Option.flatMap(body, parseRunnerList), () => []))
-    )
-
-  /** Whether a finished run ran on the box: seen so live, else the minter's kept jobs of it. */
-  const isBoxRun = (config: MinterConfig) => (entry: FinishedRun) =>
+  /**
+   * Whether a finished run ran on the box: seen held, else its jobs asked once (a failed read tried
+   * again a minute later).
+   */
+  const isBoxRun = (config: RunnerConfig, asking: Ask, now: number) => (entry: FinishedRun) =>
     Effect.gen(function* () {
       const key = keyOf(entry.repo, entry.run.id)
       const known = boxRuns.get(key)
 
-      if (known !== undefined) return known
+      if (known !== undefined && 'value' in known) return known.value
+
+      if (known !== undefined && known.retryAt > now) return false
 
       const jobs = Option.flatMap(
-        yield* kept(jobListPath(entry.repo, entry.run.id, entry.run.run_attempt)),
+        yield* asking(jobListPath(entry.repo, entry.run.id, entry.run.run_attempt)),
         parseJobList
       )
 
-      const box = Option.match(jobs, {
-        onNone: () => false,
-        onSome: list => runClass(list, config.labels) !== undefined
-      })
+      const box = Option.exists(jobs, list => runClass(list, config.labels) !== undefined)
 
-      remember(boxRuns, key, box)
+      remember(
+        boxRuns,
+        key,
+        Option.isSome(jobs) ? { value: box } : { retryAt: now + finishedEvery }
+      )
 
       return box
     })
@@ -873,7 +616,7 @@ export const makeBoxStatus = Effect.gen(function* () {
    * Each repository's latest finished runs, at most once a minute (none asked while GitHub may
    * not be); a failed read keeps its last.
    */
-  const finishedRuns = (config: MinterConfig, now: number, ask: Ask, allowed: boolean) =>
+  const finishedRuns = (config: RunnerConfig, now: number, ask: Ask, allowed: boolean) =>
     Effect.gen(function* () {
       const known = yield* Ref.get(finished)
 
@@ -904,7 +647,7 @@ export const makeBoxStatus = Effect.gen(function* () {
    * A failed run's failing job and why: read once; a failed read keeps what it has and is tried
    * again a minute later.
    */
-  const failureDetail = (config: MinterConfig, entry: FinishedRun, ask: Ask, now: number) =>
+  const failureDetail = (config: RunnerConfig, entry: FinishedRun, ask: Ask, now: number) =>
     Effect.gen(function* () {
       const key = `${keyOf(entry.repo, entry.run.id)}#${entry.run.run_attempt}`
       const known = failures.get(key)
@@ -986,78 +729,39 @@ export const makeBoxStatus = Effect.gen(function* () {
 
   const compute = (gateTitle: RunFacts['gateTitle'], gateFiles: ReadonlyArray<GateFile>) =>
     Effect.gen(function* () {
-      const minter = yield* files.minter
+      const text = yield* files.config
 
-      if (Option.isNone(minter)) return Option.none<BoxSummary>()
+      if (Option.isNone(text)) return Option.none<BoxSummary>()
 
       const now = yield* Clock.currentTimeMillis
-      const state = minter.value
-      const config = minterConfig(state)
-      const fresh = state.polledAt !== undefined && now - state.polledAt < minterFresh
-      const { minterAllows, ask, read } = asker(state, now)
-      const allowed = minterAllows && (yield* shareLeft(now))
-      const admitted = parseRunKeys(state.admitted)
-      const skipped = parseRunKeys(state.skipped)
-      // The listener's runs (web's, from step 3): admitted once a job of theirs has a runner; a
-      // stopped listener's last queue (stale) is no evidence: none.
-      const listenerQueue = parseListenerQueue((yield* files.queue).listener)
+      const config = runnerConfig(text.value)
+      const asking = ask(now)
+      const reading = read(now)
+      const allowed = yield* shareLeft(now)
+      const listenerQueue = parseListenerQueue(yield* files.listener)
 
-      const held = listenerRuns(
-        listenerFresh(listenerQueue, now) ? listenerQueue : Option.none<ListenerQueueFile>()
-      )
+      // A stopped listener's last queue (stale) is no evidence: none.
+      const listener = listenerFresh(listenerQueue, now)
+        ? listenerQueue
+        : Option.none<ListenerQueueFile>()
 
-      const listened = new Set(held.map(run => keyOf(run.repo, run.id)))
-
-      const holding = held
-        .filter(run => run.state === 'admitted')
-        .map(run => ({ repo: run.repo, id: run.id }))
-
-      const live = yield* liveRuns(config, admitted, fresh, ask, now, listened)
+      const held = yield* heldRuns(listenerRuns(listener), asking)
       const tmShown = yield* tm
 
-      for (const { repo, run, jobs } of live) {
-        if (jobs !== undefined && runClass(jobs, config.labels) !== undefined) {
-          remember(boxRuns, keyOf(repo, run.id), true)
-        }
+      for (const entry of held) {
+        remember(boxRuns, keyOf(entry.held.repo, entry.held.id), { value: true })
       }
 
       const facts: RunFacts = {
-        pr: (repo, id) => {
-          const lookup = prs.get(keyOf(repo, id))
-
-          return lookup !== undefined && 'value' in lookup ? lookup.value : undefined
-        },
+        pr: (repo, id) => prs.get(keyOf(repo, id)),
         stages: stagesOf,
         gateTitle: (repo, pr) =>
           gateTitle(repo, pr) ??
           tmShown.find(entry => entry.repo === repo && entry.pr === pr)?.title
       }
 
-      const admission = { admitted: [...admitted, ...holding], skipped }
-      const shown = ciRuns(live, admission, config.labels, facts)
-
-      yield* learnPrs([...shown.running, ...shown.waiting], ask, now)
-      yield* learnStages(live, [...shown.running, ...shown.waiting], read, now)
-      yield* learnTips(gateFiles, read, now)
-
-      const { running, waiting } = ciRuns(live, admission, config.labels, facts)
-      const done = yield* finishedRuns(config, now, ask, allowed)
-      const isBox = isBoxRun(config)
-      const box = new Set<FinishedRun>()
-
-      for (const entry of done) {
-        if (yield* isBox(entry)) box.add(entry)
-      }
-
-      const latest = latestFinished(done, entry => box.has(entry))
-
-      const detail =
-        latest.failure === undefined
-          ? undefined
-          : yield* failureDetail(config, latest.failure, ask, now)
-
-      const stranded = strandedRuns(admitted, config)
-      const slots = yield* runners(config, fresh, ask)
+      yield* learnStages(held, reading, now)
+      yield* learnTips(gateFiles, reading, now)
 
       const withDecision = (run: CiRun) => {
         const denial = listenerDenial(listenerQueue, now, run.repo, run.id)
@@ -1065,24 +769,42 @@ export const makeBoxStatus = Effect.gen(function* () {
         return denial === undefined ? run : { ...run, denial }
       }
 
-      const summary: Types.Mutable<BoxSummary> = {
-        at: now,
-        running: running.map(withDecision),
-        waiting: waiting.map(withDecision),
-        failed: latest.failed,
-        // The minter's caps count its own runs (the listener's are budgeted by class there).
-        box: ciBox(
-          config,
-          running.filter(run => !listened.has(keyOf(run.repo, run.id))),
-          stranded,
-          slots,
-          yield* files.host,
-          listenerFresh(listenerQueue, now) ? listenerQueue : Option.none<ListenerQueueFile>()
-        ),
-        stranded
+      const rows = (state: ListenerRun['state']) =>
+        held
+          .filter(entry => entry.held.state === state)
+          .map(entry => withDecision(toCiRun(entry, config.labels, facts)))
+
+      const done = yield* finishedRuns(config, now, asking, allowed)
+      const isBox = isBoxRun(config, asking, now)
+      const box = new Set<FinishedRun>()
+
+      // Newest first, up to the latest box run that failed: what decides the mark and the row.
+      const decided = done
+        .filter(entry => entry.run.conclusion === 'success' || isFailure(entry.run.conclusion))
+        .toSorted((left, right) => finishedAt(right) - finishedAt(left))
+
+      for (const entry of decided) {
+        if (!(yield* isBox(entry))) continue
+
+        box.add(entry)
+
+        if (isFailure(entry.run.conclusion)) break
       }
 
-      if (state.polledAt !== undefined) summary.polledAt = state.polledAt
+      const latest = latestFinished(done, entry => box.has(entry))
+
+      const detail =
+        latest.failure === undefined
+          ? undefined
+          : yield* failureDetail(config, latest.failure, asking, now)
+
+      const summary: Types.Mutable<BoxSummary> = {
+        at: now,
+        running: rows('admitted'),
+        waiting: rows('waiting'),
+        failed: latest.failed,
+        box: ciBox(config, yield* files.host, listener)
+      }
 
       if (latest.failure !== undefined) {
         summary.latestFailure = ciFailure(latest.failure, detail, facts)
@@ -1130,7 +852,7 @@ export const makeBoxStatus = Effect.gen(function* () {
         return known.value
       }),
     tmEntries: tm,
-    minterQueue: Effect.map(files.queue, parseMinterQueue),
+    listenerQueue: Effect.map(files.listener, parseListenerQueue),
     gateStages: file =>
       Effect.sync(() => {
         const tip = tips.get(tipKey(file))

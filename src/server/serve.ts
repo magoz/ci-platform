@@ -12,7 +12,6 @@ import { boxFilesLayer } from '../box/files.ts'
 import { listenerDenial, parseListenerQueue } from '../box/listener.ts'
 import { parseEnv } from '../box/env.ts'
 import { BoxStatusLive } from '../box/summary.ts'
-import { boxHintsLayer, hintsFile } from '../box/hints.ts'
 import { stallWatchLayer } from '../box/stall.ts'
 import { GatesLive } from '../queue/gates.ts'
 import { QuarantineSourceLive } from '../gate/quarantine-live.ts'
@@ -71,7 +70,7 @@ export const serveLayer = (
     // The box listener's set tag, from its config.env (production: none), read when a gate waits.
     listenerSetTag: Effect.sync(() =>
       Option.getOrElse(
-        Option.liftThrowable(() => readFileSync(`${config.box.minterDir}/config.env`, 'utf8'))(),
+        Option.liftThrowable(() => readFileSync(`${config.box.runnerDir}/config.env`, 'utf8'))(),
         () => ''
       )
     ).pipe(Effect.map(text => parseEnv(text).get('CI_LISTENER_SET_TAG') ?? ''))
@@ -90,14 +89,11 @@ export const serveLayer = (
   const repos = config.repos.map(repo => repo.name)
   const box = BoxStatusLive.pipe(Layer.provide(Layer.mergeAll(boxFilesLayer(config.box), github)))
 
-  // The minter's urgent hints (box-hints.json in the state folder), its own following the queues.
-  const hints = boxHintsLayer(hintsFile(config.stateDir)).pipe(Layer.provide(queues))
-
-  // Each gate run stalled (never admitted while the minter polls with a slot free) said once.
+  // Each gate run stalled (never admitted ten minutes after its dispatch) said once.
   const stall = stallWatchLayer.pipe(Layer.provide(Layer.mergeAll(queues, box)))
 
   return HttpRouter.serve(routes({ ...info, repos, port: listen.port, token })).pipe(
-    Layer.provide(Layer.mergeAll(queues, github, box, hints, stall)),
+    Layer.provide(Layer.mergeAll(queues, github, box, stall)),
     Layer.provide(BunHttpServer.layer(listen))
   )
 }

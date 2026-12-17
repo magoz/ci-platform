@@ -1,187 +1,75 @@
-import { Option, Schema } from 'effect'
+import { Option } from 'effect'
 import type { Types } from 'effect'
 import type { CiRun, WorkflowStage } from '../api/box.ts'
-import type {
-  BoxQueue,
-  ListenerStatus,
-  MinterState,
-  QueueClass,
-  QueueItem,
-  QueueMerge
-} from '../api/queue.ts'
+import type { BoxQueue, ListenerStatus, QueueClass, QueueItem, QueueMerge } from '../api/queue.ts'
 import type { QueueRun } from '../api/queue.ts'
 import type { EntryEvent } from '../queue/entry.ts'
 import { defaultRepoConfig } from '../gate/config.ts'
-import { minterOwnSlots, parseEnv } from './env.ts'
-import { eventFrom, gatePr } from './github.ts'
-import {
-  listenerFresh,
-  listenerRuns,
-  listenerLeftOut,
-  parseListenerQueue,
-  queueClassOf
-} from './listener.ts'
+import { gatePr } from './github.ts'
+import { listenerFresh, listenerRuns, listenerLeftOut, queueClassOf } from './listener.ts'
 import type { ListenerQueueFile } from './listener.ts'
 import type { GateFile } from './summary.ts'
 
 /**
- * The one box queue (box `ci-runner/ci-runner.md`, § The box queue): the minter's `queue.json` (its
- * admission, in its order, each run's class), its heartbeat `queue.checked`, and `merge-queue`'s
- * own merges, as `GET /api/status` serves them (`queue`). The minter orders; this only shows.
+ * The one box queue (box `ci-runner/ci-runner.md`, § The listener): the listener's runs (its
+ * `queue.json`: admitted once a job of theirs has a runner, the waiting in its order) and
+ * `merge-queue`'s own merges, as `GET /api/status` serves them (`queue`). The listener orders; this
+ * only shows, placing the gate runs it has not listed yet and the merges with no run yet.
  */
 
-const NullableString = Schema.NullOr(Schema.String)
-
-/** A run as the minter writes it. */
-const MinterQueueRun = Schema.Struct({
-  repo: Schema.String,
-  id: Schema.Number,
-  lane: Schema.Literals(['full', 'light']),
-  class: Schema.String,
-  reason: Schema.optionalKey(NullableString),
-  started: Schema.optionalKey(NullableString),
-  event: Schema.optionalKey(NullableString),
-  branch: Schema.optionalKey(NullableString)
-})
-
-type MinterQueueRun = typeof MinterQueueRun.Type
-
-/** `queue.json`, version 1: its poll's time (unix s), the class order, and the runs. */
-export const MinterQueueFile = Schema.Struct({
-  version: Schema.Literal(1),
-  at: Schema.Number,
-  order: Schema.Array(Schema.String),
-  admitted: Schema.Array(MinterQueueRun),
-  waiting: Schema.Array(MinterQueueRun),
-  skipped: Schema.Array(MinterQueueRun)
-})
-
-export type MinterQueueFile = typeof MinterQueueFile.Type
-
-/** `queue.checked`: the minter's last pass (unix s) and the slots waiting then. */
-export const MinterHeartbeat = Schema.Struct({ at: Schema.Number, waiting_slots: Schema.Number })
-
-export type MinterHeartbeat = typeof MinterHeartbeat.Type
-
-const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(MinterQueueFile))
-
-const decodeHeartbeat = Schema.decodeUnknownOption(Schema.fromJsonString(MinterHeartbeat))
-
 /**
- * The minter's two files and the listener's queue, parsed; each none when missing or unreadable (a
- * new version too).
- */
-export const parseMinterQueue = (texts: {
-  readonly queue: Option.Option<string>
-  readonly checked: Option.Option<string>
-  readonly listener?: Option.Option<string> | undefined
-  readonly config?: Option.Option<string> | undefined
-}) => ({
-  file: Option.flatMap(texts.queue, decodeFile),
-  heartbeat: Option.flatMap(texts.checked, decodeHeartbeat),
-  listener: parseListenerQueue(texts.listener ?? Option.none()),
-  /** The slots the minter answers (`config.env`); none without it. */
-  minterSlots: Option.map(texts.config ?? Option.none(), text => minterOwnSlots(parseEnv(text)))
-})
-
-/**
- * A heartbeat older than this is a minter that stopped. It writes one each pass, about every
- * second, but a pass that polls GitHub and mints can take longer than 30 s.
- */
-export const heartbeatStale = 120_000
-
-/**
- * How long before the minter's poll a gate run dispatched still counts as not seen: its dispatch is
- * recorded before it is sent, and GitHub's lists lag behind it, so a poll just after the dispatch
- * may not list it yet (and with the box busy, no next poll would for hours).
+ * How long before the listener's last write a gate run dispatched still counts as not seen: its
+ * dispatch is recorded before it is sent, and GitHub offers its jobs to the listener a moment
+ * later.
  */
 export const unseenLag = 60_000
 
 /**
- * A gate run the minter's polls have left out this long after its dispatch, never admitted, while
- * the minter polls (a slot waits): stalled. GitHub's run lists, the minter's only way to find a
- * run it does not know yet, can leave a queued run out for hours (web run 48379123023,
- * 2026-12-09: 2 h, 16 slots free); merge-queue hints every gate run to the minter by id
- * (`src/box/hints.ts`), so a minter that reads hints finds it all the same. Ten minutes: dozens of
- * polls, where a run GitHub lists is seen in seconds.
+ * A gate run the listener has not listed this long after its dispatch, never admitted: stalled. A
+ * run whose jobs ask for the listener's sets is assigned to it within seconds while it runs.
  */
 export const stallAfter = 10 * 60_000
 
 /**
- * The minter as its heartbeat shows it now: polling (fresh, a slot waits), busy (fresh, no slot
- * waiting: no poll runs), no slots (fresh, and `config.env` gives every slot to the listener: it
- * answers none, ever), stopped (no heartbeat for `heartbeatStale`).
+ * Why a gate run stalls: the listener is not running (its queue.json stale), it left the run's
+ * repository out (`repo`, `why`: its sets cannot be made), it runs and has not been offered the
+ * run's jobs, which ask for its sets (`unassigned`: GitHub has not handed them to its scale sets),
+ * or the run's jobs ask for the retired minter's labels (`unserved`: nothing will serve them; the
+ * repository's workflows must ask for its scale sets).
  */
-export const minterStateOf = (
-  heartbeat: Option.Option<MinterHeartbeat>,
-  now: number,
-  minterSlots: Option.Option<number> = Option.none()
-) =>
-  Option.match(heartbeat, {
-    onNone: (): MinterState => 'stopped',
-    onSome: (beat): MinterState =>
-      now - beat.at * 1000 > heartbeatStale
-        ? 'stopped'
-        : Option.contains(minterSlots, 0)
-          ? 'no-slots'
-          : beat.waiting_slots > 0
-            ? 'polling'
-            : 'busy'
-  })
+export type StallCause =
+  | { readonly by: 'listener-stopped' }
+  | { readonly by: 'left-out'; readonly repo: string; readonly why: string }
+  | { readonly by: 'unassigned' }
+  | { readonly by: 'unserved' }
+
+const keyOf = (repo: string, id: number) => `${repo}#${id}`
 
 /**
- * Its gate runs neither the minter nor the listener has listed: each `unseen` (not seen yet:
- * dispatched after the last look, or GitHub not showing it yet), or `stalled` once `stallAfter`
- * past its dispatch, never admitted, while a scheduler that would serve it looks and left it out:
- * the minter polling, or, for a gate run whose jobs ask for the listener's sets (their labels, as
- * the gate read them: `pool`), always (a run on its sets is assigned to it within seconds while it
- * runs, so ten minutes without it is a stall). A run whose jobs ask for the minter's labels, or
- * whose jobs the gate has not read yet, is the minter's, whatever the listener's `repos` say (a
- * repository it serves before its `BOX_POOL` flips still runs on the minter). The listener's runs
- * count only while its queue is fresh (`listenerFresh`): a stopped listener's last queue is no
- * evidence, its gates go unseen, then stalled, said with `cause: 'listener'` (the listener is not
- * running). A gate run that was admitted (`admittedAt`) and is no longer listed has ended: none. A
- * listener run of a repository the running listener left out (its `skipped`: its sets cannot be
- * made) stalls the same, the cause the listener, with why (`leftOut`).
+ * Its gate runs the listener has not listed: each `unseen` (dispatched after its last write, or
+ * not offered yet), or `stalled` once `stallAfter` past its dispatch, never admitted, with why
+ * (`StallCause`). Only a run whose machine jobs the gate has read stalls (its `pool`: the
+ * listener's sets, or the retired minter's labels): one whose jobs are not read yet, or are all on
+ * GitHub's runners, stays `unseen` (a run GitHub never gives jobs is the gate's own `queueCap` to
+ * catch). The listener's runs count only while its queue is fresh (`listenerFresh`): a stopped
+ * listener's last queue is no evidence, and its look is then now. A gate run that was admitted
+ * (`admittedAt`) and is no longer listed has ended: none.
  *
  * It relies on a run's first box wave asking for the box at once: a gate whose first machine job
  * waited on a hosted one longer than `stallAfter` would read as stalled though nothing is wrong
  * (web's heavy jobs need only `gate-verified`, which a gate's dispatch skips at once).
  */
 export const unlistedGates = (input: {
-  readonly file: Option.Option<MinterQueueFile>
-  readonly heartbeat: Option.Option<MinterHeartbeat>
-  readonly listener?: Option.Option<ListenerQueueFile> | undefined
-  readonly minterSlots?: Option.Option<number> | undefined
+  readonly listener: Option.Option<ListenerQueueFile>
   readonly now: number
   readonly merges: ReadonlyArray<QueueMergeView>
 }) => {
-  const known = input.listener ?? Option.none()
-  const listenerRunning = listenerFresh(known, input.now)
-  const listener = listenerRunning ? known : Option.none<ListenerQueueFile>()
+  const running = listenerFresh(input.listener, input.now)
+  const listener = running ? input.listener : Option.none<ListenerQueueFile>()
+  const listed = new Set(listenerRuns(listener).map(run => keyOf(run.repo, run.id)))
 
-  const listed = new Set([
-    ...Option.match(input.file, {
-      onNone: () => [],
-      onSome: found =>
-        [...found.admitted, ...found.waiting, ...found.skipped].map(run => keyOf(run.repo, run.id))
-    }),
-    ...listenerRuns(listener).map(run => keyOf(run.repo, run.id))
-  ])
-
-  const minterAsOf = Option.match(input.file, {
-    onNone: () => -Infinity,
-    onSome: found => found.at * 1000
-  })
-
-  const listenerAsOf = Option.match(listener, {
-    onNone: () => -Infinity,
-    onSome: found => found.at * 1000
-  })
-
-  const minterState = minterStateOf(input.heartbeat, input.now, input.minterSlots ?? Option.none())
-  const minterPolling = minterState === 'polling'
-  const minterHasNoSlots = minterState === 'no-slots'
+  // The listener's look: its last write while it runs; stopped, now.
+  const asOf = Option.match(listener, { onNone: () => input.now, onSome: found => found.at * 1000 })
 
   return input.merges.flatMap(merge => {
     const run = merge.gateRun
@@ -190,55 +78,31 @@ export const unlistedGates = (input: {
       return []
     }
 
-    // The listener's when its run's jobs ask for its sets (their labels), else the minter's: the
-    // listener's `repos` cannot say it (a repository it serves before its `BOX_POOL` flips).
-    const served = merge.pool === 'listener'
-
-    const leftOut = served ? listenerLeftOut(known, merge.repo, input.now) : Option.none<string>()
-
-    // The listener's look is now while it runs; stopped, now is when its gate has waited to.
-    const asOf = served
-      ? Math.max(minterAsOf, listenerRunning ? listenerAsOf : input.now)
-      : minterAsOf
-
-    // A run on the minter's labels while it has no slots: nothing will ever serve it. Its look is
-    // now, as a stopped listener's.
-    const orphaned = merge.pool === 'minter' && minterHasNoSlots
-    const looking = minterPolling || served || orphaned
     const dispatchedAt = merge.dispatchedAt ?? -Infinity
 
     // Admitted once, and no longer listed: it ended (the gate sees that at its next read).
     if (merge.admittedAt !== undefined && dispatchedAt < asOf - unseenLag) return []
 
-    const since = orphaned ? Math.max(asOf, input.now) : asOf
-    const stalled = looking && merge.admittedAt === undefined && since - dispatchedAt >= stallAfter
-    const state = stalled ? ('stalled' as const) : ('unseen' as const)
+    const stalled =
+      merge.pool !== undefined &&
+      merge.admittedAt === undefined &&
+      asOf - dispatchedAt >= stallAfter
 
-    const cause: StallCause = orphaned
-      ? { by: 'minter-no-slots' }
-      : Option.isSome(leftOut)
-        ? { by: 'listener', leftOut: { repo: merge.repo, why: leftOut.value } }
-        : served && !listenerRunning
-          ? { by: 'listener', leftOut: undefined }
-          : { by: 'minter' }
+    const state = stalled ? ('stalled' as const) : ('unseen' as const)
+    const leftOut = listenerLeftOut(input.listener, merge.repo, input.now)
+
+    const cause: StallCause =
+      merge.pool === 'minter'
+        ? { by: 'unserved' }
+        : !running
+          ? { by: 'listener-stopped' }
+          : Option.isSome(leftOut)
+            ? { by: 'left-out', repo: merge.repo, why: leftOut.value }
+            : { by: 'unassigned' }
 
     return [{ merge, run, cause, state }]
   })
 }
-
-/**
- * Why a gate run stalls: the minter (it polls and left the run out), the minter with no slots (the
- * run's jobs ask for its labels, and every slot is the listener's: nothing serves them), or the
- * listener (stopped, or running with the run's repository left out: `leftOut`, its repository and
- * why).
- */
-export type StallCause =
-  | { readonly by: 'minter' }
-  | { readonly by: 'minter-no-slots' }
-  | {
-      readonly by: 'listener'
-      readonly leftOut: { readonly repo: string; readonly why: string } | undefined
-    }
 
 /** One of `merge-queue`'s entries, as the queue places it. */
 export type QueueMergeView = {
@@ -257,11 +121,12 @@ export type QueueMergeView = {
   /** Its gate run, once dispatched, and when it was dispatched (epoch ms). */
   readonly gateRun: number | undefined
   readonly dispatchedAt: number | undefined
-  /** When its gate run's first box job started (the minter admitted it); none before. */
+  /** When its gate run's first heavy box job started (the box admitted it); none before. */
   readonly admittedAt?: number | undefined
   /**
-   * Where its gate run's machine jobs ask to run, from their labels: the listener's sets or the
-   * minter's labels; none until the gate read its jobs (the minter's rule meanwhile).
+   * Where its gate run's machine jobs ask to run, from their labels (`poolOf`): the listener's
+   * sets, or the retired minter's labels (`minter`: nothing serves them); none until the gate read
+   * a machine job of it (then it never stalls: it may run on GitHub's runners alone).
    */
   readonly pool?: 'listener' | 'minter' | undefined
   /** The class its gate run takes. */
@@ -272,86 +137,78 @@ export type QueueMergeView = {
   readonly stages?: ReadonlyArray<WorkflowStage> | undefined
 }
 
-/** A class's rank in `order` (0 the highest); with no order (oldest first), every class ranks 0. */
-const rankIn = (order: ReadonlyArray<QueueClass>) => (value: QueueClass) => {
-  if (order.length === 0) return 0
+/** The classes, highest first: where an item goes among the waiting. */
+const classOrder: ReadonlyArray<QueueClass> = ['urgent', 'release', 'other']
 
-  const at = order.indexOf(value)
+/** A class's rank (0 the highest); one not known after them. */
+const rankOf = (value: QueueClass) => {
+  const at = classOrder.indexOf(value)
 
-  return at === -1 ? order.length : at
+  return at === -1 ? classOrder.length : at
 }
-
-const keyOf = (repo: string, id: number) => `${repo}#${id}`
 
 type Unpositioned<T> = Omit<T, 'position'>
 
+/** What a run item starts from: the listener's word, or a gate run's own. */
+type RunBasis = {
+  readonly repo: string
+  readonly id: number
+  readonly lane: 'full' | 'light'
+  readonly class: QueueClass
+  readonly jobs: QueueRun['jobs']
+  readonly branch?: string | undefined
+  readonly event?: QueueRun['event'] | undefined
+}
+
 /**
- * The queue: the admitted runs, the waiting ones in the minter's order with the gate runs
- * `merge-queue` dispatched that the minter has not listed yet (`unseen`) and then its merges that
- * have no run yet each placed after the last waiting item its class ranks at or above, then the
- * skipped. Each run carries what
- * the box summary knows of it (`runs`: its title, pull request, jobs); one the summary has not read
- * yet has its URL and the minter's fields only. None when the minter left neither file.
+ * The queue: the listener's admitted runs, then its waiting ones in its order with the gate runs
+ * `merge-queue` dispatched that it has not listed yet (`unseen`, `stalled`) and then the merges
+ * that have no run yet, each placed after the last waiting item its class ranks at or above. Each
+ * run carries what the box summary knows of it (`runs`: its title, pull request, workflow); one the
+ * summary has not read yet has its URL and the listener's fields only. None where the listener
+ * never wrote its queue.
  */
 export const boxQueue = (input: {
-  readonly file: Option.Option<MinterQueueFile>
-  readonly heartbeat: Option.Option<MinterHeartbeat>
-  readonly listener?: Option.Option<ListenerQueueFile> | undefined
-  readonly minterSlots?: Option.Option<number> | undefined
+  readonly listener: Option.Option<ListenerQueueFile>
   readonly now: number
   readonly runs: ReadonlyArray<CiRun>
   readonly merges: ReadonlyArray<QueueMergeView>
 }): Option.Option<BoxQueue> => {
-  const { file, heartbeat, now, runs, merges } = input
-  const minterSlots = input.minterSlots ?? Option.none()
-  const lastQueue = input.listener ?? Option.none()
+  const { now, runs, merges } = input
+  const lastQueue = input.listener
 
-  if (Option.isNone(file) && Option.isNone(heartbeat) && Option.isNone(lastQueue)) {
-    return Option.none()
-  }
+  if (Option.isNone(lastQueue)) return Option.none()
 
   // The listener's runs while it runs (its queue fresh); a stopped one's are no longer shown.
   const listener = listenerFresh(lastQueue, now) ? lastQueue : Option.none<ListenerQueueFile>()
-
-  // Classes as the minter names them, a new one too (shown as given, ranked by the order).
-  const order = Option.match(file, { onNone: () => [], onSome: found => found.order })
-
-  const rank = rankIn(order)
   const known = new Map(runs.map(run => [keyOf(run.repo, run.id), run]))
   const gating = merges.filter(merge => merge.state === 'gating')
 
-  const runItem = (run: MinterQueueRun, state: QueueRun['state']): Unpositioned<QueueRun> => {
-    const read = known.get(keyOf(run.repo, run.id))
-    const branch = run.branch ?? read?.branch ?? ''
+  const runItem = (basis: RunBasis, state: QueueRun['state']): Unpositioned<QueueRun> => {
+    const read = known.get(keyOf(basis.repo, basis.id))
+    const branch = basis.branch ?? read?.branch ?? ''
     const pr = gatePr(branch) ?? read?.pr
-    const merge = gating.find(each => each.repo === run.repo && each.gateRun === run.id)
-
-    const startedAt =
-      run.started === null || run.started === undefined ? NaN : Date.parse(run.started)
-
+    const merge = gating.find(each => each.repo === basis.repo && each.gateRun === basis.id)
     const title = merge?.title ?? read?.title
-    const started = Number.isNaN(startedAt) ? read?.startedAt : startedAt
 
     const item: Types.Mutable<Unpositioned<QueueRun>> = {
       kind: 'run',
       state,
-      repo: run.repo,
-      id: run.id,
-      url: read?.url ?? `https://github.com/${run.repo}/actions/runs/${run.id}`,
-      lane: run.lane,
-      class: run.class,
-      event: run.event === undefined ? (read?.event ?? 'other') : eventFrom(run.event, branch),
+      repo: basis.repo,
+      id: basis.id,
+      url: read?.url ?? `https://github.com/${basis.repo}/actions/runs/${basis.id}`,
+      lane: basis.lane,
+      class: basis.class,
+      event: basis.event ?? read?.event ?? 'other',
       branch,
-      jobs: read?.jobs ?? []
+      jobs: basis.jobs
     }
-
-    if (run.reason !== null && run.reason !== undefined) item.reason = run.reason
 
     if (pr !== undefined) item.pr = pr
 
     if (title !== undefined) item.title = title
 
-    if (started !== undefined) item.startedAt = started
+    if (read?.startedAt !== undefined) item.startedAt = read.startedAt
 
     if (read?.runningSince !== undefined) item.runningSince = read.runningSince
 
@@ -370,77 +227,48 @@ export const boxQueue = (input: {
     return item
   }
 
-  const listed = Option.match(file, {
-    onNone: () => ({ admitted: [], waiting: [], skipped: [] }),
-    onSome: found => ({
-      admitted: found.admitted.map(run => runItem(run, 'admitted')),
-      waiting: found.waiting.map(run => runItem(run, 'waiting')),
-      skipped: found.skipped.map(run => runItem(run, 'skipped'))
-    })
+  const fromListener = listenerRuns(listener).map(run => {
+    const merge = gating.find(each => each.repo === run.repo && each.gateRun === run.id)
+
+    return runItem(
+      {
+        repo: run.repo,
+        id: run.id,
+        lane: run.lane,
+        class: merge?.class ?? queueClassOf(run),
+        jobs: run.jobs
+      },
+      run.state
+    )
   })
 
-  // The listener's runs (box `ci-runner.md`, § The listener: web's from step 3), each in the
-  // minter's terms (its lane, `release` for a gate's, `other` else) with the listener's jobs, the
-  // admitted after the minter's, the waiting placed by class. A run the minter lists is its own.
-  const minterListed = new Set(
-    [...listed.admitted, ...listed.waiting, ...listed.skipped].map(item =>
-      keyOf(item.repo, item.id)
-    )
-  )
-
-  const fromListener = listenerRuns(listener)
-    .filter(run => !minterListed.has(keyOf(run.repo, run.id)))
-    .map(run => {
-      const merge = gating.find(each => each.repo === run.repo && each.gateRun === run.id)
-      const read = known.get(keyOf(run.repo, run.id))
-
-      const item = runItem(
-        {
-          repo: run.repo,
-          id: run.id,
-          lane: run.lane,
-          class: merge?.class ?? queueClassOf(run),
-          started: read?.startedAt === undefined ? null : new Date(read.startedAt).toISOString()
-        },
-        run.state
-      )
-
-      return { ...item, jobs: run.jobs }
-    })
-
-  // Its gate runs neither scheduler has listed: unseen, or stalled (`unlistedGates`).
-  const unseen = unlistedGates({
-    file,
-    heartbeat,
-    listener: lastQueue,
-    minterSlots,
-    now,
-    merges
-  }).map(({ merge, run, state }) =>
+  // Its gate runs the listener has not listed: unseen, or stalled (`unlistedGates`).
+  const unseen = unlistedGates({ listener: lastQueue, now, merges }).map(({ merge, run, state }) =>
     runItem(
       {
         repo: merge.repo,
         id: run,
         lane: 'full',
         class: merge.class,
+        jobs: known.get(keyOf(merge.repo, run))?.jobs ?? [],
         branch: `gate/pr-${merge.pr}`,
-        event: 'workflow_dispatch'
+        event: 'gate'
       },
       state
     )
   )
 
-  const waiting: Array<Unpositioned<QueueRun> | Unpositioned<QueueMerge>> = [...listed.waiting]
+  const waiting: Array<Unpositioned<QueueRun> | Unpositioned<QueueMerge>> = fromListener.filter(
+    run => run.state === 'waiting'
+  )
 
   // An item where its class puts it among the waiting: after the last one its class ranks at or
   // above (it would start after all of them).
   const place = (item: Unpositioned<QueueRun> | Unpositioned<QueueMerge>) => {
-    const after = waiting.findLastIndex(each => rank(each.class) <= rank(item.class))
+    const after = waiting.findLastIndex(each => rankOf(each.class) <= rankOf(item.class))
 
     waiting.splice(after + 1, 0, item)
   }
-
-  for (const run of fromListener) if (run.state === 'waiting') place(run)
 
   // A gate run dispatched but not listed yet waits as any run of its class would, ahead of the
   // merges that have no run yet.
@@ -486,61 +314,25 @@ export const boxQueue = (input: {
     place(item)
   }
 
-  const admitted = [...listed.admitted, ...fromListener.filter(run => run.state === 'admitted')]
+  const admitted = fromListener.filter(run => run.state === 'admitted')
 
-  const items = [...admitted, ...waiting, ...listed.skipped].map((item, at): QueueItem => ({
+  const items = [...admitted, ...waiting].map((item, at): QueueItem => ({
     ...item,
     position: at + 1
   }))
 
-  const minter = minterStateOf(heartbeat, now, minterSlots)
+  // The repositories it left out, while it runs (a stopped one's say nothing now).
+  const skipped = Option.match(listener, { onNone: () => [], onSome: found => found.skipped ?? [] })
 
-  const queue: Types.Mutable<BoxQueue> = { minter, order, items }
-
-  if (Option.isSome(file)) queue.asOf = file.value.at * 1000
-
-  if (Option.isSome(heartbeat)) {
-    queue.checkedAt = heartbeat.value.at * 1000
-    queue.waitingSlots = heartbeat.value.waiting_slots
+  const status: Types.Mutable<ListenerStatus> = {
+    state: Option.isSome(listener) ? 'running' : 'stopped',
+    at: lastQueue.value.at * 1000
   }
 
-  if (Option.isSome(lastQueue)) {
-    // The repositories it left out, while it runs (a stopped one's say nothing now).
-    const skipped = Option.match(listener, {
-      onNone: () => [],
-      onSome: found => found.skipped ?? []
-    })
+  if (skipped.length > 0) status.skipped = skipped.map(({ repo, why }) => ({ repo, why }))
 
-    const status: Types.Mutable<ListenerStatus> = {
-      state: Option.isSome(listener) ? 'running' : 'stopped',
-      at: lastQueue.value.at * 1000
-    }
-
-    if (skipped.length > 0) status.skipped = skipped.map(({ repo, why }) => ({ repo, why }))
-
-    queue.listener = status
-  }
-
-  return Option.some<BoxQueue>(queue)
+  return Option.some<BoxQueue>({ listener: status, items })
 }
-
-/**
- * The box summary's waiting runs in the minter's order (its `queue.json`), no longer sorted here;
- * those it does not list (not seen yet) after them, oldest first. Without the file, as they were.
- */
-export const inMinterOrder = (
-  waiting: ReadonlyArray<CiRun>,
-  file: Option.Option<MinterQueueFile>
-): ReadonlyArray<CiRun> =>
-  Option.match(file, {
-    onNone: () => waiting,
-    onSome: found => {
-      const places = new Map(found.waiting.map((run, at) => [keyOf(run.repo, run.id), at]))
-      const placeOf = (run: CiRun) => places.get(keyOf(run.repo, run.id)) ?? places.size
-
-      return waiting.toSorted((left, right) => placeOf(left) - placeOf(right))
-    }
-  })
 
 /** The entries a queue view holds, as `QueuesState` keeps them (`src/queue/queues.ts`). */
 export type QueueEntriesView = {
@@ -612,8 +404,8 @@ export const entriesView = (state: {
  * `merge-queue`'s merges as the box queue places them: each repository's entry holding its queue
  * (its run dispatched: `gating`; before it, `preparing`; past it, its checks or landing:
  * `past-gate`, holding no box run, so not shown but named by the next) and those waiting, in
- * order. Dry gates dispatch nothing: not there. A merge's run is a release run, an urgent one's
- * urgent (its hint from its dispatch, `src/box/hints.ts`; placed as urgent before it too).
+ * order. Dry gates dispatch nothing: not there. A merge's run is a release run, an urgent merge's
+ * (`merge-queue`'s urgent lane) urgent.
  */
 export const queueMerges = (state: QueueEntriesView): ReadonlyArray<QueueMergeView> =>
   state.queues.flatMap(queue =>
