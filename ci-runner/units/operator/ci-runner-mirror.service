@@ -9,4 +9,7 @@ Type=oneshot
 ExecStart=/opt/ci-runner/bin/ci-runner-mirror
 # A first clone takes up to 15 minutes; a fetch two.
 TimeoutStartSec=20min
+# Its notices and warnings only (clones, failures): not the manager's start and finish lines twice a
+# minute, which would fill `ci runner logs`.
+LogLevelMax=notice
 Nice=5

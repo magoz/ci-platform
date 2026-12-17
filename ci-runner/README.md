@@ -54,9 +54,11 @@ runner visibility. Without `--dry` it edits only the host config. Review workflo
 App administration write access and mirror SSH access before committing and upgrading.
 
 The operator's timers keep the slots' inputs fresh. `ci-runner-mirror.timer` clones or fetches
-each repository's read-only mirror every 30 seconds over the operator's SSH access.
+each repository's read-only mirror every 30 seconds over the operator's SSH access. A failed
+fetch fails the run, and `ci runner doctor` flags a mirror not fetched for 10 minutes.
 `ci-runner-tools.timer` prewarms Node and pnpm daily. The minter still runs both on its own
-cadence through the same scripts and locks. `ci runner logs` includes both services.
+cadence through the same scripts and locks; a mirror fetched in the last 20 seconds is skipped.
+`ci runner logs` includes both services.
 
 From a verified, clean Linux checkout run `ci-runner/release.sh`. Publish the CLI, runtime
 tar and checksums from dist under the printed release tag. The host pins both commit and

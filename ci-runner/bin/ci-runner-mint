@@ -1004,7 +1004,7 @@ case ${1:-} in
     exit 0
     ;;
   --mirror)
-    exec "$CI_RUNNER_DIR/bin/ci-runner-mirror"
+    CI_MIRROR_RUNTIME=$RUNTIME exec "$CI_RUNNER_DIR/bin/ci-runner-mirror"
     ;;
   --api-usage)
     # GitHub calls over the last MINUTES (default 60), by kind and status: a 304 is free.
@@ -1046,7 +1046,7 @@ while true; do
   now=$(date +%s)
   if ((now - last_mirror >= ${CI_MIRROR_INTERVAL:-30})); then
     last_mirror=$now
-    "$CI_RUNNER_DIR/bin/ci-runner-mirror" &
+    CI_MIRROR_RUNTIME=$RUNTIME "$CI_RUNNER_DIR/bin/ci-runner-mirror" &
   fi
   if ((now - last_tools >= 86400)); then
     last_tools=$now

@@ -22,6 +22,25 @@ const invoke = (program: string, args: ReadonlyArray<string>) =>
     if (output.stderr) yield* Console.error(output.stderr.trimEnd())
   })
 
+/**
+ * The operator's services `ci runner logs` reads (`ci-runner/units/operator`). The mirror's start
+ * and finish lines stay out of the journal (its unit's `LogLevelMax`): they never fill the 100.
+ */
+export const runnerLogUnits = [
+  'box-listener',
+  'ci-runner-mint',
+  'ci-runner-mirror',
+  'ci-runner-tools'
+] as const
+
+export const runnerLogsArgs = [
+  '--user',
+  ...runnerLogUnits.flatMap(unit => ['-u', unit]),
+  '-n',
+  '100',
+  '--no-pager'
+]
+
 const action = (name: string, mode: string) =>
   Command.make(name, {}, () => invoke('./install.sh', [mode]))
 
@@ -33,22 +52,7 @@ export const runner = Command.make('runner').pipe(
     action('drain', 'drain'),
     action('resume', 'resume'),
     action('upgrade', 'apply').pipe(Command.withDescription('Apply the reviewed host release pin')),
-    Command.make('logs', {}, () =>
-      invoke('journalctl', [
-        '--user',
-        '-u',
-        'box-listener',
-        '-u',
-        'ci-runner-mint',
-        '-u',
-        'ci-runner-mirror',
-        '-u',
-        'ci-runner-tools',
-        '-n',
-        '100',
-        '--no-pager'
-      ])
-    ),
+    Command.make('logs', {}, () => invoke('journalctl', runnerLogsArgs)),
     Command.make('history', {}, () => invoke('./runtime', ['history'])),
     Command.make('rollback', {}, () => invoke('./runtime', ['rollback']))
   ])

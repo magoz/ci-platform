@@ -111,6 +111,17 @@ heavy_memory_problem() {
     "${max:-unreadable}" "$heavy"
   printf 'the owner'"'"'s guard is missing (sudo systemctl set-property user-%s.slice MemoryMax=44G, or lower the heavy budget)' "$(id -u "$CI_USER" 2>/dev/null || echo ci)"
 }
+# stale_mirror_problem MIRROR NOW: what is wrong with a mirror's freshness (nothing when it holds):
+# ci-runner-mirror.timer fetches it every 30 s, so a last fetch (FETCH_HEAD; a mirror never fetched
+# since its clone: HEAD) over 10 minutes old means the fetches fail or nothing runs them.
+stale_mirror_problem() {
+  local mirror=$1 now=$2 stamp=$1/FETCH_HEAD at age
+  [[ -f $stamp ]] || stamp=$mirror/HEAD
+  at=$(stat -c %Y "$stamp" 2>/dev/null) || { printf 'no FETCH_HEAD or HEAD (not a mirror)'; return; }
+  age=$((now - at))
+  ((age > 600)) || return 0
+  printf 'last fetched %s min ago (journalctl --user -u ci-runner-mirror)' "$((age / 60))"
+}
 # The repositories the live config serves (CI_REPOS; CI_REPO in a config from before it).
 live_repos() {
   # shellcheck disable=SC1090,SC2154
@@ -168,6 +179,9 @@ case $MODE in
       else
         bad "mirror of $repo: $unreadable unreadable, $writable group/other-writable (ci-runner-mirror fixes)"
       fi
+      problem=$(stale_mirror_problem "$mirror" "$(date +%s)")
+      [[ -z $problem ]] && ok "mirror of $repo fetched in the last 10 minutes" ||
+        bad "mirror of $repo: $problem"
     done
     tools_node=$(cat "$OPT/tools/node/latest-$(live_config_value CI_PREWARM_NODE)" 2>/dev/null || true)
     printf 'info: prewarmed Node %s, pnpm %s\n' "${tools_node:-none}" \

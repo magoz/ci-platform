@@ -200,11 +200,13 @@ diff <(cd "$SDK" && find . -type f ! -name README.md ! -name go.mod | sed 's|^\.
 # The mirrors every 30 s after the last run began; the tools daily, a missed day caught up.
 grep -Fxq 'OnUnitActiveSec=30s' "$DIR/units/operator/ci-runner-mirror.timer" ||
   fail 'the mirrors refresh every 30 s'
+grep -Fxq 'LogLevelMax=notice' "$DIR/units/operator/ci-runner-mirror.service" ||
+  fail "the mirror's start and finish lines twice a minute stay out of the journal"
 grep -Fxq 'OnCalendar=daily' "$DIR/units/operator/ci-runner-tools.timer" &&
   grep -Fxq 'Persistent=true' "$DIR/units/operator/ci-runner-tools.timer" ||
   fail 'the tools prewarm daily, a missed day caught up'
 # The minter refreshes the mirrors through the same script (one lock per repository), never itself.
-grep -Fq '"$CI_RUNNER_DIR/bin/ci-runner-mirror" &' "$DIR/bin/ci-runner-mint" &&
+grep -Fq 'CI_MIRROR_RUNTIME=$RUNTIME "$CI_RUNNER_DIR/bin/ci-runner-mirror" &' "$DIR/bin/ci-runner-mint" &&
   ! grep -q 'git clone\|git -C .* fetch' "$DIR/bin/ci-runner-mint" ||
   fail 'the minter refreshes the mirrors through ci-runner-mirror only'
 printf 'ok: ci-runner files, units and rules\n'
@@ -238,33 +240,88 @@ printf 'ok: ci-runner files, units and rules\n'
     [[ -z $(find "$mirror" \( -type f ! -perm -o+r \) -o \( -type d ! -perm -o+rx \)) ]] ||
       fail 'the mirror must be readable to the jobs'
   done
-  # A new commit: fetched by the next run, for the named repository only.
-  git -C "$M/work-web" commit -q --allow-empty -m two
-  git -C "$M/work-web" push -q origin HEAD:main
-  git -C "$M/work-notes" commit -q --allow-empty -m two
-  git -C "$M/work-notes" push -q origin HEAD:main
+  # age REPO SECONDS: its last fetch (FETCH_HEAD) that long ago.
+  age() { touch -d "-$2 sec" "$M/opt/mirror/acme/$1.git/FETCH_HEAD"; }
+  head_of() { git -C "$M/opt/mirror/acme/$1.git" rev-parse main; }
+  push() {
+    git -C "$M/work-$1" commit -q --allow-empty -m "$2"
+    git -C "$M/work-$1" push -q origin HEAD:main
+  }
+  latest() { git -C "$M/work-$1" rev-parse HEAD; }
+  # A new commit: fetched by the next run (a clone has no FETCH_HEAD yet), for the named repository
+  # only.
+  push web two
+  push notes two
   "$DIR/bin/ci-runner-mirror" acme/web || fail 'ci-runner-mirror must fetch'
-  [[ $(git -C "$M/opt/mirror/acme/web.git" rev-parse main) == $(git -C "$M/work-web" rev-parse HEAD) ]] ||
-    fail 'a fetch must bring the new commit'
-  [[ $(git -C "$M/opt/mirror/acme/notes.git" rev-parse main) != $(git -C "$M/work-notes" rev-parse HEAD) ]] ||
-    fail 'only the named repository is fetched'
+  [[ $(head_of web) == $(latest web) ]] || fail 'a fetch must bring the new commit'
+  [[ $(head_of notes) != $(latest notes) ]] || fail 'only the named repository is fetched'
+  # Fetched less than 20 s ago (by the timer or the minter): not again; older: fetched.
+  push web three
+  "$DIR/bin/ci-runner-mirror" acme/web || fail 'a fresh mirror is skipped, no failure'
+  [[ $(head_of web) != $(latest web) ]] || fail 'a mirror fetched less than 20 s ago must be skipped'
+  age web 25
+  "$DIR/bin/ci-runner-mirror" acme/web
+  [[ $(head_of web) == $(latest web) ]] || fail 'a mirror fetched over 20 s ago must be fetched'
   # A held lock (another run, or the minter's): skipped, not waited for, and no failure.
   exec 8>"$M/runtime/mirror-acme__notes.lock"
   flock -n 8
   timeout 10 "$DIR/bin/ci-runner-mirror" || fail 'a held lock must be skipped, not waited for'
-  [[ $(git -C "$M/opt/mirror/acme/notes.git" rev-parse main) != $(git -C "$M/work-notes" rev-parse HEAD) ]] ||
-    fail 'a repository whose lock is held must not be fetched'
+  [[ $(head_of notes) != $(latest notes) ]] || fail 'a repository whose lock is held must not be fetched'
   exec 8>&-
   "$DIR/bin/ci-runner-mirror"
-  [[ $(git -C "$M/opt/mirror/acme/notes.git" rev-parse main) == $(git -C "$M/work-notes" rev-parse HEAD) ]] ||
-    fail 'the lock released, the next run fetches'
-  # A clone that fails (no such repository) fails the run; the others are still refreshed.
-  if "$DIR/bin/ci-runner-mirror" acme/missing acme/web 2>/dev/null; then
+  [[ $(head_of notes) == $(latest notes) ]] || fail 'the lock released, the next run fetches'
+  # A fetch that fails (the origin gone) fails the run, logged; the other repositories are still
+  # fetched.
+  mv "$M/origin/acme/web.git" "$M/origin/acme/web.gone"
+  push notes three
+  age web 25
+  age notes 25
+  if "$DIR/bin/ci-runner-mirror" 2>"$M/err"; then fail 'a failed fetch must fail the run'; fi
+  grep -Fxq 'mirror: fetching acme/web failed' "$M/err" || fail "a failed fetch is logged: $(cat "$M/err")"
+  [[ $(head_of notes) == $(latest notes) ]] || fail 'a failed fetch must not stop the others'
+  mv "$M/origin/acme/web.gone" "$M/origin/acme/web.git"
+  age web 25
+  "$DIR/bin/ci-runner-mirror" || fail 'the origin back, the run passes'
+  # A clone that fails (no such repository) fails the run and leaves no mirror. Its line carries
+  # journald's warning prefix when stderr is the journal (JOURNAL_STREAM names it), else none.
+  : >"$M/journal"
+  if JOURNAL_STREAM=$(stat -L -c '%d:%i' "$M/journal") "$DIR/bin/ci-runner-mirror" acme/missing \
+    2>"$M/journal"; then
     fail 'a failed clone must fail the run'
   fi
+  grep -Fxq '<4>mirror: cloning acme/missing failed' "$M/journal" ||
+    fail "a failure reaches the journal as a warning: $(cat "$M/journal")"
+  grep -Fq '<' "$M/err" && fail 'no level prefix outside the journal'
   [[ ! -e $M/opt/mirror/acme/missing.git ]] || fail 'a failed clone leaves no mirror'
+  # The minter calls it with its own runtime directory: its locks there, as before the move.
+  mkdir -p "$M/opt/bin"
+  cp "$DIR/bin/ci-runner-mirror" "$M/opt/bin/"
+  CI_MINT_RUNTIME=$M/minter CI_MIRROR_RUNTIME= "$DIR/bin/ci-runner-mint" --mirror ||
+    fail 'ci-runner-mint --mirror runs ci-runner-mirror'
+  [[ -e $M/minter/mirror-acme__web.lock && -e $M/minter/mirror-acme__notes.lock ]] ||
+    fail "the minter's mirror locks are in its runtime directory"
 )
-printf 'ok: ci-runner-mirror clones, fetches and locks\n'
+# install.sh check: a mirror whose last fetch (FETCH_HEAD; HEAD before the first) is over 10 minutes
+# old is flagged.
+(
+  source <(sed -n '/^stale_mirror_problem() {$/,/^}$/p' "$DIR/install.sh")
+  S=$T/stale.git
+  mkdir -p "$S"
+  now=$(date +%s)
+  touch -d "@$((now - 60))" "$S/HEAD"
+  [[ -z $(stale_mirror_problem "$S" "$now") ]] || fail 'a mirror cloned a minute ago is fresh'
+  touch -d "@$((now - 700))" "$S/HEAD"
+  [[ $(stale_mirror_problem "$S" "$now") == 'last fetched 11 min ago'* ]] ||
+    fail 'a mirror never fetched since its clone 11 min ago is stale'
+  touch -d "@$((now - 30))" "$S/FETCH_HEAD"
+  [[ -z $(stale_mirror_problem "$S" "$now") ]] || fail 'a mirror fetched 30 s ago is fresh'
+  touch -d "@$((now - 601))" "$S/FETCH_HEAD"
+  [[ $(stale_mirror_problem "$S" "$now") == 'last fetched 10 min ago (journalctl --user -u ci-runner-mirror)' ]] ||
+    fail "a mirror fetched over 10 min ago is stale: $(stale_mirror_problem "$S" "$now")"
+  [[ $(stale_mirror_problem "$T/nothing.git" "$now") == 'no FETCH_HEAD or HEAD'* ]] ||
+    fail 'a directory that is no mirror is flagged'
+)
+printf 'ok: ci-runner-mirror clones, fetches fresh mirrors only, fails on a failed fetch, and locks; check flags a stale mirror\n'
 (
   mkdir -p "$T/hook/bin"
   cp "$DIR/bin/ci-trust.sh" "$T/hook/bin/"

@@ -9,15 +9,24 @@
 #   ci-runner-mirror           every repository of CI_REPOS, in parallel
 #   ci-runner-mirror REPO...   these repositories only
 #
-# A repository whose lock is held (a fetch still running) is skipped. Exits 1 when a clone failed;
-# a failed fetch is logged and retried at the next run.
+# A repository whose lock is held (a fetch still running) is skipped, and so is one fetched less
+# than CI_MIRROR_FRESH seconds ago (20: the timer and the minter, each every 30 s, fetch it about
+# once between them). Exits 1 when a clone or a fetch failed (logged; the next run tries again), so
+# the timer's unit shows it; install.sh check flags a mirror not fetched for 10 minutes.
 set -euo pipefail
 
 CI_RUNNER_DIR=${CI_RUNNER_DIR:-/opt/ci-runner}
-# The locks: in the operator's runtime directory, out of ci's reach.
+CI_MIRROR_FRESH=${CI_MIRROR_FRESH:-20}
+# The locks: in the operator's runtime directory, out of ci's reach (the minter passes its own).
 RUNTIME=${CI_MIRROR_RUNTIME:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ci-runner}
 
-log() { printf 'mirror: %s\n' "$*" >&2; }
+# log LEVEL MESSAGE: to stderr; with the syslog level prefix journald reads (4 warning, 5 notice)
+# when stderr is the journal (JOURNAL_STREAM names it), so the unit's LogLevelMax keeps it.
+log() {
+  local prefix=
+  [[ ${JOURNAL_STREAM:-} == "$(stat -L -c '%d:%i' /dev/fd/3 3>&2 2>/dev/null)" ]] && prefix="<$1>"
+  printf '%smirror: %s\n' "$prefix" "$2" >&2
+}
 
 # repo_key REPO: the repository's name in paths and settings (operator/web → operator__web).
 repo_key() {
@@ -25,15 +34,18 @@ repo_key() {
   printf '%s\n' "${key//[^A-Za-z0-9_]/_}"
 }
 
-# refresh_mirror REPO: clone its mirror when missing, else fetch it; one at a time (a lock).
+# refresh_mirror REPO: clone its mirror when missing, else fetch it unless fetched just now; one at
+# a time (a lock). Fails when the clone or the fetch failed.
 refresh_mirror() {
   local repo=$1 dir=$CI_RUNNER_DIR/mirror/$1.git
   (
     flock -n 9 || exit 0
+    failed=0
     if [[ ! -d $dir ]]; then
       mkdir -p "${dir%/*}"
       rm -rf "$dir.tmp"
-      timeout 900 git clone --quiet --mirror "git@github.com:$repo.git" "$dir.tmp" || exit 1
+      timeout 900 git clone --quiet --mirror "git@github.com:$repo.git" "$dir.tmp" ||
+        { log 4 "cloning $repo failed"; exit 1; }
       # Readable by all, writable by operator only (0644: files 0444, directories 0755), whatever
       # the operator's umask. `group` made HEAD and the object directories group-writable, so a job (in
       # ci's group) could replace an object its clones borrow under the same SHA; 0640 left new
@@ -44,18 +56,23 @@ refresh_mirror() {
       git -C "$dir.tmp" config core.sharedRepository 0644
       git -C "$dir.tmp" config gc.auto 0
       mv "$dir.tmp" "$dir"
-      log "cloned $repo"
+      log 5 "cloned $repo"
     else
+      if [[ -f $dir/FETCH_HEAD ]] &&
+        (($(date +%s) - $(stat -c %Y "$dir/FETCH_HEAD") < CI_MIRROR_FRESH)); then
+        exit 0
+      fi
       git -C "$dir" config core.sharedRepository 0644
-      timeout 120 git -C "$dir" fetch --quiet --prune || log "fetching $repo failed"
+      timeout 120 git -C "$dir" fetch --quiet --prune || { log 4 "fetching $repo failed"; failed=1; }
     fi
     # Anything group- or others-writable (a mirror made under `group`): read-only again; anything a
     # job could not read (a mirror fetched under 0640): readable again.
-    find "$dir" -perm /go+w -exec chmod go-w {} + || log "chmod go-w on $repo failed"
+    find "$dir" -perm /go+w -exec chmod go-w {} + || log 4 "chmod go-w on $repo failed"
     find "$dir" \( -type f ! -perm -o+r \) -exec chmod o+r {} + ||
-      log "chmod o+r on $repo failed"
+      log 4 "chmod o+r on $repo failed"
     find "$dir" \( -type d ! -perm -o+rx \) -exec chmod o+rx {} + ||
-      log "chmod o+rx on $repo failed"
+      log 4 "chmod o+rx on $repo failed"
+    exit "$failed"
   ) 9>"$RUNTIME/mirror-$(repo_key "$repo").lock"
 }
 
