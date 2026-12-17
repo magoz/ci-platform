@@ -58,14 +58,10 @@
 # then a backoff of 1 to 15 minutes) and it mints nothing. GitHub is asked with ETags, so an
 # unchanged answer costs no rate limit.
 #
-# It also keeps a read-only mirror of each repository the slots check out from
-# (CI_RUNNER_DIR/mirror/<repo>.git, the operator's, 0644 under /opt/ci-runner's 2750): cloned once, fetched
-# every CI_MIRROR_INTERVAL seconds in the background, over the operator's own SSH access. Jobs only read
-# their own repository's (the slot hides the others); a commit newer than the last fetch a job
-# fetches itself, with its own token.
-#
-# And, once a day (and at its start), the prewarmed Node and pnpm the slots copy
-# (`ci-runner-tools`, CI_RUNNER_DIR/tools), in the background, as operator: never ci.
+# It also refreshes the read-only mirrors the slots check out from (`ci-runner-mirror`, which
+# ci-runner-mirror.timer runs too) every CI_MIRROR_INTERVAL seconds in the background, and, once a
+# day (and at its start), the prewarmed Node and pnpm the slots copy (`ci-runner-tools`, which
+# ci-runner-tools.timer runs too), as operator: never ci.
 #
 #   ci-runner-mint           loop forever (the service)
 #   ci-runner-mint --once    one pass over the requests (tests)
@@ -84,10 +80,10 @@ CI_MINT_INTERVAL=${CI_MINT_INTERVAL:-15}
 CI_ANSWER_TTL=${CI_ANSWER_TTL:-60}
 REQUESTS=$SPOOL/requests
 ANSWERS=$SPOOL/jit
-# the operator's own (its runtime directory, out of ci's reach): the mirror locks, GitHub's cached
-# answers, the backoff, and the admission's state: the runners minted in the last hour
-# (`<unix time> <repository> <runner name> <class> <run> <run label or ->` a line), the admitted and
-# skipped runs and each admitted run's progress (JSON).
+# the operator's own (its runtime directory, out of ci's reach; ci-runner-mirror keeps its locks
+# there too): GitHub's cached answers, the backoff, and the admission's state: the runners minted
+# in the last hour (`<unix time> <repository> <runner name> <class> <run> <run label or ->` a
+# line), the admitted and skipped runs and each admitted run's progress (JSON).
 RUNTIME=${CI_MINT_RUNTIME:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ci-runner}
 MINTED=$RUNTIME/minted
 # The runners minted that a job or a busy registration has named (`<unix time> <runner name>`): no
@@ -268,12 +264,6 @@ full_runs() {
   printf '%s\n' "$runs"
 }
 
-# repo_key REPO: the repository's name in paths and settings (operator/web → operator__web).
-repo_key() {
-  local key=${1//\//__}
-  printf '%s\n' "${key//[^A-Za-z0-9_]/_}"
-}
-
 # github_auth: the personal installation's fallback state. Organizations never use the login.
 github_auth() {
   local source=login
@@ -307,40 +297,6 @@ api_kind() {
 replace() {
   cat >"$1.$$"
   mv -f "$1.$$" "$1"
-}
-
-# refresh_mirror REPO: clone its mirror when missing, else fetch it; one at a time (a lock).
-refresh_mirror() {
-  local repo=$1 dir=$CI_RUNNER_DIR/mirror/$1.git
-  (
-    flock -n 9 || exit 0
-    if [[ ! -d $dir ]]; then
-      mkdir -p "${dir%/*}"
-      rm -rf "$dir.tmp"
-      timeout 900 git clone --quiet --mirror "git@github.com:$repo.git" "$dir.tmp" || exit 1
-      # Readable by all, writable by operator only (0644: files 0444, directories 0755), whatever
-      # the operator's umask. `group` made HEAD and the object directories group-writable, so a job (in
-      # ci's group) could replace an object its clones borrow under the same SHA; 0640 left new
-      # objects operator:operator 0440 (operator is not in group ci and the fan-out directories have no
-      # setgid), unreadable to the jobs (run 47573258223). "Others" here can only be ci: the
-      # mirror sits under /opt/ci-runner (operator:ci 2750). Never garbage-collected under the jobs
-      # whose clones borrow its objects (alternates).
-      git -C "$dir.tmp" config core.sharedRepository 0644
-      git -C "$dir.tmp" config gc.auto 0
-      mv "$dir.tmp" "$dir"
-      log "mirror: cloned $repo"
-    else
-      git -C "$dir" config core.sharedRepository 0644
-      timeout 120 git -C "$dir" fetch --quiet --prune || log "mirror: fetching $repo failed"
-    fi
-    # Anything group- or others-writable (a mirror made under `group`): read-only again; anything a
-    # job could not read (a mirror fetched under 0640): readable again.
-    find "$dir" -perm /go+w -exec chmod go-w {} + || log "mirror: chmod go-w on $repo failed"
-    find "$dir" \( -type f ! -perm -o+r \) -exec chmod o+r {} + ||
-      log "mirror: chmod o+r on $repo failed"
-    find "$dir" \( -type d ! -perm -o+rx \) -exec chmod o+rx {} + ||
-      log "mirror: chmod o+rx on $repo failed"
-  ) 9>"$RUNTIME/mirror-$(repo_key "$repo").lock"
 }
 
 declare -A last_mint=()
@@ -1048,9 +1004,7 @@ case ${1:-} in
     exit 0
     ;;
   --mirror)
-    load_config
-    for repo in $CI_REPOS; do refresh_mirror "$repo"; done
-    exit
+    CI_MIRROR_RUNTIME=$RUNTIME exec "$CI_RUNNER_DIR/bin/ci-runner-mirror"
     ;;
   --api-usage)
     # GitHub calls over the last MINUTES (default 60), by kind and status: a 304 is free.
@@ -1092,7 +1046,7 @@ while true; do
   now=$(date +%s)
   if ((now - last_mirror >= ${CI_MIRROR_INTERVAL:-30})); then
     last_mirror=$now
-    for repo in $CI_REPOS; do refresh_mirror "$repo" & done
+    CI_MIRROR_RUNTIME=$RUNTIME "$CI_RUNNER_DIR/bin/ci-runner-mirror" &
   fi
   if ((now - last_tools >= 86400)); then
     last_tools=$now

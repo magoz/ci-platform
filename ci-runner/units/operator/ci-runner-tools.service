@@ -1,0 +1,12 @@
+# the operator's user unit (ci-runner/install.sh apply): the prewarmed Node and pnpm the slots copy
+# (bin/ci-runner-tools), daily by ci-runner-tools.timer.
+[Unit]
+Description=Prewarm Node and pnpm for the CI runners
+Documentation=https://github.com/magoz/ci-platform/blob/main/ci-runner/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ci-runner/bin/ci-runner-tools
+# Up to 15 minutes for the lock, then bounded downloads.
+TimeoutStartSec=1h
+Nice=5

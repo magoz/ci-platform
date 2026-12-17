@@ -7,8 +7,10 @@
 #                        box-listener (listener/, Go) into /opt/ci-runner/bin, prewarm Node and
 #                        pnpm into /opt/ci-runner/tools, install and (re)start the operator's
 #                        ci-runner-mint.service and box-listener.service, and enable
-#                        ci-load-sample.timer (the load log ci-day-report reads); slots take new
-#                        scripts at their next job. The live CI_ENABLED (drained or not) is kept.
+#                        ci-runner-mirror.timer (the mirrors, every 30 s), ci-runner-tools.timer
+#                        (Node and pnpm, daily) and ci-load-sample.timer (the load log
+#                        ci-day-report reads); slots take new scripts at their next job. The
+#                        live CI_ENABLED (drained or not) is kept.
 #                        A listener that does not build (Go), or a config it refuses, installs
 #                        nothing: fix it, or apply from the last commit that builds.
 #   install.sh status    runners on GitHub, ci's processes, recent slot logs, Box's load
@@ -23,8 +25,13 @@ source "$HERE/bin/ci-runner-auth"
 OPT=${CI_RUNNER_DIR:-/opt/ci-runner}
 SPOOL=${CI_RUNNER_SPOOL:-/var/lib/ci-runner}
 UNIT_DIR=$HOME/.config/systemd/user
-# the operator's user units (units/operator): the minter, the listener, and the load sampler and its timer.
-ACME_UNITS=(ci-runner-mint.service box-listener.service ci-load-sample.service ci-load-sample.timer)
+# the operator's user units (units/operator): the minter, the listener, and the mirrors', the tools'
+# and the load sampler's services and timers.
+ACME_UNITS=(ci-runner-mint.service box-listener.service ci-runner-mirror.service
+  ci-runner-mirror.timer ci-runner-tools.service ci-runner-tools.timer ci-load-sample.service
+  ci-load-sample.timer)
+# The timers among them: enabled and started by apply, active in check.
+ACME_TIMERS=(ci-runner-mirror.timer ci-runner-tools.timer ci-load-sample.timer)
 # Box's Go (the listener's build): CI_GO, else `go` on PATH, else the owner's ~/.local/go.
 GO=${CI_GO:-$(command -v go || printf '%s' "$HOME/.local/go/bin/go")}
 CI_USER=ci
@@ -44,6 +51,7 @@ declare -A FILES=(
   [bin/ci-pasta]=bin/ci-pasta
   [bin/ci-runner-reconcile]=bin/ci-runner-reconcile
   [bin/ci-runner-mint]=bin/ci-runner-mint
+  [bin/ci-runner-mirror]=bin/ci-runner-mirror
   [bin/ci-runner-auth]=bin/ci-runner-auth
   [bin/ci-runner-tools]=bin/ci-runner-tools
   [bin/ci-load-sample]=bin/ci-load-sample
@@ -103,6 +111,17 @@ heavy_memory_problem() {
     "${max:-unreadable}" "$heavy"
   printf 'the owner'"'"'s guard is missing (sudo systemctl set-property user-%s.slice MemoryMax=44G, or lower the heavy budget)' "$(id -u "$CI_USER" 2>/dev/null || echo ci)"
 }
+# stale_mirror_problem MIRROR NOW: what is wrong with a mirror's freshness (nothing when it holds):
+# ci-runner-mirror.timer fetches it every 30 s, so a last fetch (FETCH_HEAD; a mirror never fetched
+# since its clone: HEAD) over 10 minutes old means the fetches fail or nothing runs them.
+stale_mirror_problem() {
+  local mirror=$1 now=$2 stamp=$1/FETCH_HEAD at age
+  [[ -f $stamp ]] || stamp=$mirror/HEAD
+  at=$(stat -c %Y "$stamp" 2>/dev/null) || { printf 'no FETCH_HEAD or HEAD (not a mirror)'; return; }
+  age=$((now - at))
+  ((age > 600)) || return 0
+  printf 'last fetched %s min ago (journalctl --user -u ci-runner-mirror)' "$((age / 60))"
+}
 # The repositories the live config serves (CI_REPOS; CI_REPO in a config from before it).
 live_repos() {
   # shellcheck disable=SC1090,SC2154
@@ -150,7 +169,7 @@ case $MODE in
     for repo in $(live_repos); do
       mirror=$OPT/mirror/$repo.git
       if [[ ! -d $mirror ]]; then
-        printf 'info: no mirror of %s yet (the minter clones it)\n' "$repo"
+        printf 'info: no mirror of %s yet (ci-runner-mirror clones it)\n' "$repo"
         continue
       fi
       unreadable=$(find "$mirror" \( -type f ! -perm -o+r \) -o \( -type d ! -perm -o+rx \) | wc -l)
@@ -158,8 +177,11 @@ case $MODE in
       if ((unreadable == 0 && writable == 0)); then
         ok "mirror of $repo readable, writable by operator only"
       else
-        bad "mirror of $repo: $unreadable unreadable, $writable group/other-writable (the minter fixes)"
+        bad "mirror of $repo: $unreadable unreadable, $writable group/other-writable (ci-runner-mirror fixes)"
       fi
+      problem=$(stale_mirror_problem "$mirror" "$(date +%s)")
+      [[ -z $problem ]] && ok "mirror of $repo fetched in the last 10 minutes" ||
+        bad "mirror of $repo: $problem"
     done
     tools_node=$(cat "$OPT/tools/node/latest-$(live_config_value CI_PREWARM_NODE)" 2>/dev/null || true)
     printf 'info: prewarmed Node %s, pnpm %s\n' "${tools_node:-none}" \
@@ -205,8 +227,9 @@ case $MODE in
     else
       printf 'info: no CI_LISTENER_SLOTS: box-listener idle\n'
     fi
-    systemctl --user is-active --quiet ci-load-sample.timer && ok 'ci-load-sample.timer active' ||
-      bad 'ci-load-sample.timer not active'
+    for timer in "${ACME_TIMERS[@]}"; do
+      systemctl --user is-active --quiet "$timer" && ok "$timer active" || bad "$timer not active"
+    done
     ((problems == 0)) || exit 1
     ;;
 
@@ -263,18 +286,20 @@ case $MODE in
     install -m 0640 "$config" "$OPT/config.env"
     rm -f "$config" "$listener"
     ok "installed into $OPT (CI_ENABLED=$(live_config_value CI_ENABLED), box-listener $(listener_hash))"
-    # Node and pnpm for the slots, before the minter's own daily run; a failure only means jobs
-    # download them.
+    # Node and pnpm for the slots, before ci-runner-tools.timer's daily run; a failure only means
+    # jobs download them.
     if "$OPT/bin/ci-runner-tools"; then ok 'prewarmed Node and pnpm in place'
-    else bad 'prewarming Node and pnpm failed (jobs download them; the minter retries daily)'; fi
+    else bad 'prewarming Node and pnpm failed (jobs download them; ci-runner-tools.timer retries daily)'; fi
     mkdir -p "$UNIT_DIR"
     for unit in "${ACME_UNITS[@]}"; do
       install -m 0644 "$HERE/units/operator/$unit" "$UNIT_DIR/$unit"
     done
     systemctl --user daemon-reload
     systemctl --user enable --quiet ci-runner-mint.service
-    systemctl --user enable --now --quiet ci-load-sample.timer
-    ok 'ci-load-sample.timer running (the trial report: ci-day-report)'
+    for timer in "${ACME_TIMERS[@]}"; do
+      systemctl --user enable --now --quiet "$timer"
+    done
+    ok 'ci-runner-mirror.timer, ci-runner-tools.timer and ci-load-sample.timer running'
     # Stateless between passes (a slot waiting on an answer asks again), so always restart.
     systemctl --user restart ci-runner-mint.service
     ok 'ci-runner-mint.service running'
