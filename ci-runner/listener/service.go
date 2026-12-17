@@ -52,8 +52,8 @@ type Service struct {
 	// The repositories left out (their client or a set of theirs failed), with why: no sessions,
 	// no runners, not in queue.json's `repos`; tried again every RepoRetry.
 	skipped map[string]string
-	// Authorization checks every waiting run of a set. A failed check delays that set
-	// until the next attempt, never the slot: no runner was requested from GitHub.
+	// Authorization failures delay the affected sets, never the slot: no runner
+	// was requested from GitHub.
 	authRetry map[SetRef]time.Time
 	lastMint  map[int]time.Time
 	minting   map[int]bool
@@ -158,7 +158,6 @@ func (s *Service) Init() error {
 	s.spool = Spool{Requests: filepath.Join(s.Paths.Spool, "requests"),
 		Answers: filepath.Join(s.Paths.Spool, "jit")}
 	s.lastMint, s.minting = map[int]time.Time{}, map[int]bool{}
-	s.authRetry = map[SetRef]time.Time{}
 	if s.Tick == 0 {
 		s.Tick = time.Second
 	}
@@ -276,6 +275,7 @@ func (s *Service) generation(parent context.Context) error {
 		}
 	}
 	s.sets, s.setIDs, s.clients = nil, map[string]int{}, map[string]Sets{}
+	s.authRetry = map[SetRef]time.Time{}
 	s.mu.Unlock()
 	tokens := installations(s.Paths.TokenDir, config.Repos, s.Now())
 	ctx, cancel := context.WithCancel(parent)
@@ -677,6 +677,7 @@ func (s *Service) tick(ctx context.Context) {
 				normal++
 			}
 		}
+		// Only eligible demand competes for the reserve.
 		if !s.lastPass.IsZero() {
 			s.reserve.add(SampleReserve(config, demand, normal), now.Sub(s.lastPass))
 		}
@@ -746,7 +747,7 @@ func (s *Service) recordDecision(set string, policy Trust, runs []int64, err err
 // mint: a runner of the set for the slot (its JIT config), recorded, then answered.
 func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 	s.mu.Lock()
-	// An earlier slot in this pass may already have failed this set's check.
+	// An earlier slot in this pass may have paused the set or its repository.
 	_, failed := s.authRetry[m.Set]
 	sets, id := s.clients[m.Set.Repo], s.setIDs[m.Set.Name]
 	policy := s.config.Trust
@@ -766,8 +767,18 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 		done()
 		s.recordDecision(m.Set.Name, policy, runs, err)
 		if err != nil {
+			// A repository denial or an API timeout could repeat for each class,
+			// blocking the whole pass. A rejected workflow affects only its own set.
+			var denial *trustDenial
+			repoWide := errors.Is(err, context.DeadlineExceeded) ||
+				(errors.As(err, &denial) && denial.run == 0)
 			s.mu.Lock()
-			s.authRetry[m.Set] = s.Now().Add(mintInterval)
+			retry := s.Now().Add(mintInterval)
+			for _, set := range s.sets {
+				if set == m.Set || (repoWide && set.Repo == m.Set.Repo) {
+					s.authRetry[set] = retry
+				}
+			}
 			s.mu.Unlock()
 			s.Log.Warn("runner denied", "repo", m.Set.Repo, "runs", runs, "err", err)
 			return
