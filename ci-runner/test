@@ -346,6 +346,10 @@ printf 'ok: ci-runner-mirror clones, fetches fresh mirrors only, fails on a fail
   GITHUB_EVENT_PATH=$T/with-sender "$T/hook/bin/ci-trust.sh"
   jq 'del(.schedule)' "$T/event" >"$T/no-cron"
   if GITHUB_EVENT_PATH=$T/no-cron "$T/hook/bin/ci-trust.sh"; then fail 'missing cron'; fi
+  jq '.repository.full_name="owner/other"' "$T/event" >"$T/wrong-repo"
+  if GITHUB_EVENT_PATH=$T/wrong-repo "$T/hook/bin/ci-trust.sh"; then fail 'wrong cron repo'; fi
+  jq 'del(.repository.default_branch)' "$T/event" >"$T/no-default"
+  if GITHUB_EVENT_PATH=$T/no-default "$T/hook/bin/ci-trust.sh"; then fail 'missing default'; fi
 )
 
 # The listener's own tests (Go: the ledger, the allocator, the spool, the service over a fake

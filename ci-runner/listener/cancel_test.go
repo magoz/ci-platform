@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -128,7 +129,7 @@ func TestRejectedRunClearsOnlyAfterGitHubConfirms(t *testing.T) {
 }
 
 func TestCancelRechecksPolicyAttemptAndAssignment(t *testing.T) {
-	for _, change := range []string{"off", "allowed", "timeout", "repository", "rerun", "started", "drain", "opt-out", "gone"} {
+	for _, change := range []string{"off", "allowed", "timeout", "repository", "rerun", "started", "drain", "opt-out", "gone", "policy", "removed"} {
 		t.Run(change, func(t *testing.T) {
 			config := "CI_PERSONAL_LOGIN=acme\nCI_LISTENER_REPOS=acme/web\nCI_CANCEL_DENIED_RUNS=1\n"
 			file := filepath.Join(t.TempDir(), "config.env")
@@ -165,6 +166,10 @@ func TestCancelRechecksPolicyAttemptAndAssignment(t *testing.T) {
 					write(t, file, config+"CI_CANCEL_DENIED_RUNS=0\n")
 				case "gone":
 					s.ledger = NewLedger()
+				case "policy":
+					write(t, file, config+"CI_TRUSTED_ACTOR_ID=2\n")
+				case "removed":
+					write(t, file, config+"CI_LISTENER_REPOS=acme/other\n")
 				}
 				return &again
 			}
@@ -174,5 +179,41 @@ func TestCancelRechecksPolicyAttemptAndAssignment(t *testing.T) {
 			}
 			s.cancelDenied(t.Context(), ooNormal, cfg.Trust, &first)
 		})
+	}
+}
+
+func TestQueueOnlyPublishesConfirmedRejection(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		file := filepath.Join(t.TempDir(), "config.env")
+		write(t, file, "CI_PERSONAL_LOGIN=acme\nCI_LISTENER_REPOS=acme/web\nCI_CANCEL_DENIED_RUNS=1\n")
+		cfg, err := LoadConfig(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := newFake()
+		s := Service{Paths: Paths{Config: file}, ledger: NewLedger(), config: cfg, sets: cfg.Sets(),
+			clients: map[string]Sets{ooNormal.Repo: fakeSets{f, ooNormal.Repo}}, authRetry: map[SetRef]time.Time{},
+			Now: time.Now, Log: slog.New(slog.DiscardHandler)}
+		s.ledger.Assigned(ooNormal, 7, "unit", t0)
+		denied := &trustDenial{run: 7, queuedAttempt: 1, repoID: 9}
+		s.recordDecision(ooNormal, cfg.Trust, []int64{7}, denied)
+		checks, writes := 0, 0
+		s.Authorize = func(context.Context, Trust, string, []int64) error {
+			checks++
+			if changed && checks == 2 {
+				return nil
+			}
+			return denied
+		}
+		s.CancelRun = func(context.Context, string, int64) error {
+			writes++
+			return errors.New("gh unavailable")
+		}
+		s.mint(t.Context(), Mint{Set: ooNormal, Slot: 13}, nonce(1), "test")
+		jobs := s.queueLocked(t0).Order
+		if checks != 2 || len(f.jits) != 0 || len(jobs) != 1 || (jobs[0].Wait == "denied:workflow") == changed ||
+			(changed && writes != 0) || (!changed && writes != 1) {
+			t.Fatalf("changed %t: checks %d, writes %d, queue %+v", changed, checks, writes, jobs)
+		}
 	}
 }

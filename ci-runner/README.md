@@ -44,10 +44,13 @@ Set `CI_CANCEL_DENIED_RUNS=1` to let the listener use the operator's authenticat
 an explicitly rejected **whole workflow run**. Default off. GitHub assigns jobs to a scale set
 without binding them to individual runners. The listener rechecks repository access and the same
 queued attempt, live configuration and outstanding assignment before requesting cancellation.
-It never force-cancels, skips a waiting run or gives the App additional permissions. Repository
+It never force-cancels, drops demand on request alone or gives the App extra permissions. Repository
 denials, missing evidence and API errors do not trigger cancellation. A failed request leaves
 the set blocked for rechecking. GitHub's cancel endpoint takes a run ID only: the run can still
-change state between the last check and the request.
+change state between the last check and the request. Jobs with `if: always()` can survive a
+normal cancellation and keep the set blocked. Inspect the run before intervening manually.
+The listener's user service needs `gh` on PATH with Actions write access on github.com. Check
+the listener journal for missing evidence or a failed request.
 
 `CI_READ_ONLY_EXCEPTION=owner/repo:reader-id` permits one named reader on exactly one
 private repository with forking disabled. Onboarding and each registration verify all five

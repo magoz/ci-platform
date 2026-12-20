@@ -770,7 +770,6 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 		check, done := context.WithTimeout(ctx, callTimeout)
 		err := s.Authorize(check, policy, m.Set.Repo, runs)
 		done()
-		s.recordDecision(m.Set, policy, runs, err)
 		if err != nil {
 			// A repository denial or an API timeout could repeat for each class,
 			// blocking the whole pass. A rejected workflow affects only its own set.
@@ -786,11 +785,22 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 			}
 			s.mu.Unlock()
 			s.Log.Warn("runner denied", "repo", m.Set.Repo, "runs", runs, "err", err)
-			if !repoWide && denial != nil && slices.Contains(runs, denial.run) {
-				s.cancelDenied(ctx, m.Set, policy, denial)
+			if !repoWide && denial != nil && slices.Contains(runs, denial.run) && !s.cancelDenied(ctx, m.Set, policy, denial) {
+				// Withdraw even a prior pass's denial for this run. No runner
+				// until a fresh check succeeds for the entire set.
+				s.mu.Lock()
+				for _, job := range s.ledger.Waiting(m.Set.Name) {
+					if job.Run == denial.run && job.Denied == "workflow" {
+						job.Denied = ""
+					}
+				}
+				s.mu.Unlock()
+				return
 			}
+			s.recordDecision(m.Set, policy, runs, err)
 			return
 		}
+		s.recordDecision(m.Set, policy, runs, nil)
 	}
 	s.mu.Lock()
 	now := s.Now()
