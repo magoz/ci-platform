@@ -20,6 +20,8 @@ type Config struct {
 	Personal string
 	Trust    Trust
 	Adaptive bool
+	// CI_CANCEL_DENIED_RUNS: use the operator's gh to clear rejected queued runs.
+	CancelDenied bool
 	// CI_ENABLED: 0 drains (no runner configs; running jobs finish).
 	Enabled bool
 	// CI_SLOTS: slots above it are off (ci-slot exits 75).
@@ -147,6 +149,7 @@ func NewConfig(values map[string]string) (Config, error) {
 		Personal:     strings.ToLower(get("CI_PERSONAL_LOGIN", "")),
 		Trust:        Trust{Actor: get("CI_TRUSTED_ACTOR_ID", ""), Authors: strings.Fields(get("CI_TRUSTED_AUTHORS", "")), Reader: get("CI_READ_ONLY_EXCEPTION", "")},
 		Adaptive:     number("CI_ADAPTIVE", "0", 0, 1) == 1,
+		CancelDenied: number("CI_CANCEL_DENIED_RUNS", "0", 0, 1) == 1,
 		Enabled:      get("CI_ENABLED", "1") == "1",
 		Slots:        number("CI_SLOTS", "16", 1, 19),
 		Repos:        strings.Fields(get("CI_LISTENER_REPOS", "")),

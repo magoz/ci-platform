@@ -333,6 +333,23 @@ printf 'ok: ci-runner-mirror clones, fetches fresh mirrors only, fails on a fail
   if GITHUB_TRIGGERING_ACTOR=other "$T/hook/bin/ci-trust.sh"; then fail 'untrusted rerun'; fi
   sed -i 's/"user":{"id":42}/"user":{"id":12}/' "$T/event"
   if "$T/hook/bin/ci-trust.sh"; then fail 'untrusted PR author'; fi
+  export GITHUB_EVENT_NAME=schedule GITHUB_REF=refs/heads/trunk
+  echo '{"repository":{"private":true,"full_name":"owner/app","default_branch":"trunk"},"schedule":"0 0 * * *"}' >"$T/event"
+  "$T/hook/bin/ci-trust.sh"
+  if GITHUB_ACTOR_ID=17 "$T/hook/bin/ci-trust.sh"; then fail 'untrusted cron actor'; fi
+  if GITHUB_TRIGGERING_ACTOR=other "$T/hook/bin/ci-trust.sh"; then fail 'untrusted cron rerun'; fi
+  if GITHUB_REF=refs/heads/feature "$T/hook/bin/ci-trust.sh"; then fail 'cron off default branch'; fi
+  if GITHUB_EVENT_NAME=push "$T/hook/bin/ci-trust.sh"; then fail 'missing push sender'; fi
+  jq '.sender.id=17' "$T/event" >"$T/wrong-sender"
+  if GITHUB_EVENT_PATH=$T/wrong-sender "$T/hook/bin/ci-trust.sh"; then fail 'wrong cron sender'; fi
+  jq '.sender.id=42' "$T/event" >"$T/with-sender"
+  GITHUB_EVENT_PATH=$T/with-sender "$T/hook/bin/ci-trust.sh"
+  jq 'del(.schedule)' "$T/event" >"$T/no-cron"
+  if GITHUB_EVENT_PATH=$T/no-cron "$T/hook/bin/ci-trust.sh"; then fail 'missing cron'; fi
+  jq '.repository.full_name="owner/other"' "$T/event" >"$T/wrong-repo"
+  if GITHUB_EVENT_PATH=$T/wrong-repo "$T/hook/bin/ci-trust.sh"; then fail 'wrong cron repo'; fi
+  jq 'del(.repository.default_branch)' "$T/event" >"$T/no-default"
+  if GITHUB_EVENT_PATH=$T/no-default "$T/hook/bin/ci-trust.sh"; then fail 'missing default'; fi
 )
 
 # The listener's own tests (Go: the ledger, the allocator, the spool, the service over a fake

@@ -190,6 +190,7 @@ func main() {
 	api := NewLiveREST(p.TokenDir).(liveREST)
 	s := &Service{
 		Authorize: api.authorize,
+		CancelRun: cancelRun,
 		Paths:     p,
 		Log:       log,
 		Now:       time.Now,

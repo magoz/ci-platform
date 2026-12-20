@@ -9,8 +9,15 @@ source "$dir/config.env"
    ${GITHUB_TRIGGERING_ACTOR:?} == "${GITHUB_ACTOR:?}" &&
    ${GITHUB_REPOSITORY,,} == "${CI_RUNNER_REPO,,}" ]] || exit 1
 jq -e --arg event "$GITHUB_EVENT_NAME" --arg actor "$CI_TRUSTED_ACTOR_ID" '
-  .repository.private == true and (.sender.id | tostring) == $actor and
-  (if $event == "pull_request" then
+  .repository.private == true and
+  # A cron payload can omit sender. The runner actor and triggering actor are checked above.
+  ((.sender.id | tostring) == $actor or ($event == "schedule" and (has("sender") | not))) and
+  (if $event == "schedule" then
+     (.schedule | type == "string" and length > 0) and
+     (.repository.full_name | ascii_downcase) == (env.CI_RUNNER_REPO | ascii_downcase) and
+     (.repository.default_branch | type == "string" and length > 0) and
+     env.GITHUB_REF == ("refs/heads/" + .repository.default_branch)
+   elif $event == "pull_request" then
      .pull_request.head.repo.id == .repository.id and (.pull_request.user.id | tostring) == $actor
    else $event == "workflow_dispatch" or $event == "push" end)
 ' "$GITHUB_EVENT_PATH" >/dev/null

@@ -92,6 +92,19 @@ func TestActiveSlotsDrainAndCount(t *testing.T) {
 	}
 }
 
+func TestCancelDeniedOptIn(t *testing.T) {
+	for _, value := range []string{"", "0", "1", "2", "x"} {
+		values := map[string]string{"CI_PERSONAL_LOGIN": "acme"}
+		if value != "" {
+			values["CI_CANCEL_DENIED_RUNS"] = value
+		}
+		cfg, err := NewConfig(values)
+		if (err != nil) != (value == "2" || value == "x") || cfg.CancelDenied != (value == "1") {
+			t.Fatalf("value %q: enabled %t, error %v", value, cfg.CancelDenied, err)
+		}
+	}
+}
+
 // The same parser accepts both the standalone fixture and a deployment's configuration.
 func TestRepositoryConfig(t *testing.T) {
 	path := "../testdata/config.env"

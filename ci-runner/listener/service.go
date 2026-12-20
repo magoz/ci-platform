@@ -24,6 +24,7 @@ import (
 // answers the listener's slots from the spool with the sets' runner configs.
 type Service struct {
 	Authorize func(context.Context, Trust, string, []int64) error
+	CancelRun func(context.Context, string, int64) error
 	pressure  pressure
 	Paths     Paths
 	Log       *slog.Logger
@@ -769,7 +770,6 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 		check, done := context.WithTimeout(ctx, callTimeout)
 		err := s.Authorize(check, policy, m.Set.Repo, runs)
 		done()
-		s.recordDecision(m.Set, policy, runs, err)
 		if err != nil {
 			// A repository denial or an API timeout could repeat for each class,
 			// blocking the whole pass. A rejected workflow affects only its own set.
@@ -785,8 +785,23 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 			}
 			s.mu.Unlock()
 			s.Log.Warn("runner denied", "repo", m.Set.Repo, "runs", runs, "err", err)
+			if !repoWide && denial != nil && slices.Contains(runs, denial.run) && !s.cancelDenied(ctx, m.Set, policy, denial) {
+				// The initial workflow decision passed repository access. The
+				// queue reads a run's denials across all classes. Clear stale
+				// markers without granting admission or changing demand.
+				s.mu.Lock()
+				for _, job := range s.ledger.Jobs {
+					if job.Repo == m.Set.Repo && (job.Denied == "repository" || job.Run == denial.run) {
+						job.Denied = ""
+					}
+				}
+				s.mu.Unlock()
+				return
+			}
+			s.recordDecision(m.Set, policy, runs, err)
 			return
 		}
+		s.recordDecision(m.Set, policy, runs, nil)
 	}
 	s.mu.Lock()
 	now := s.Now()
