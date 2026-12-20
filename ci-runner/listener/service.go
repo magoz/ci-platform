@@ -786,11 +786,12 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 			s.mu.Unlock()
 			s.Log.Warn("runner denied", "repo", m.Set.Repo, "runs", runs, "err", err)
 			if !repoWide && denial != nil && slices.Contains(runs, denial.run) && !s.cancelDenied(ctx, m.Set, policy, denial) {
-				// Withdraw even a prior pass's denial for this run. No runner
-				// until a fresh check succeeds for the entire set.
+				// The initial workflow decision passed repository access. The
+				// queue reads a run's denials across all classes. Clear stale
+				// markers without granting admission or changing demand.
 				s.mu.Lock()
-				for _, job := range s.ledger.Waiting(m.Set.Name) {
-					if job.Run == denial.run && job.Denied == "workflow" {
+				for _, job := range s.ledger.Jobs {
+					if job.Repo == m.Set.Repo && (job.Denied == "repository" || job.Run == denial.run) {
 						job.Denied = ""
 					}
 				}

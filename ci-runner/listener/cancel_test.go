@@ -167,7 +167,7 @@ func TestCancelRechecksPolicyAttemptAndAssignment(t *testing.T) {
 				case "gone":
 					s.ledger = NewLedger()
 				case "policy":
-					write(t, file, config+"CI_TRUSTED_ACTOR_ID=2\n")
+					write(t, file, config+"CI_TRUSTED_ACTOR_ID=2\nCI_TRUSTED_AUTHORS=me@example.org\nCI_LISTENER_SLOTS=1-16\n")
 				case "removed":
 					write(t, file, config+"CI_LISTENER_REPOS=acme/other\n")
 				}
@@ -177,7 +177,12 @@ func TestCancelRechecksPolicyAttemptAndAssignment(t *testing.T) {
 				t.Fatal("unexpected cancellation")
 				return nil
 			}
-			s.cancelDenied(t.Context(), ooNormal, cfg.Trust, &first)
+			if publish := s.cancelDenied(t.Context(), ooNormal, cfg.Trust, &first); publish != (change == "off") {
+				t.Fatalf("publish denial: %t", publish)
+			}
+			if _, err := LoadConfig(file); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }
@@ -195,8 +200,12 @@ func TestQueueOnlyPublishesConfirmedRejection(t *testing.T) {
 			clients: map[string]Sets{ooNormal.Repo: fakeSets{f, ooNormal.Repo}}, authRetry: map[SetRef]time.Time{},
 			Now: time.Now, Log: slog.New(slog.DiscardHandler)}
 		s.ledger.Assigned(ooNormal, 7, "unit", t0)
+		s.ledger.Assigned(ooGate, 7, "gate", t0)
+		s.ledger.Assigned(ooGate, 8, "other", t0)
 		denied := &trustDenial{run: 7, queuedAttempt: 1, repoID: 9}
-		s.recordDecision(ooNormal, cfg.Trust, []int64{7}, denied)
+		s.recordDecision(ooGate, cfg.Trust, []int64{7, 8}, denied)
+		s.recordDecision(ooGate, cfg.Trust, []int64{7, 8}, &trustDenial{run: 8})
+		s.ledger.Waiting(ooNormal.Name)[0].Denied = "repository"
 		checks, writes := 0, 0
 		s.Authorize = func(context.Context, Trust, string, []int64) error {
 			checks++
@@ -211,9 +220,14 @@ func TestQueueOnlyPublishesConfirmedRejection(t *testing.T) {
 		}
 		s.mint(t.Context(), Mint{Set: ooNormal, Slot: 13}, nonce(1), "test")
 		jobs := s.queueLocked(t0).Order
-		if checks != 2 || len(f.jits) != 0 || len(jobs) != 1 || (jobs[0].Wait == "denied:workflow") == changed ||
+		if checks != 2 || len(f.jits) != 0 || len(jobs) != 3 ||
 			(changed && writes != 0) || (!changed && writes != 1) {
 			t.Fatalf("changed %t: checks %d, writes %d, queue %+v", changed, checks, writes, jobs)
+		}
+		for _, job := range jobs {
+			if job.Wait == "denied:repository" || (job.Wait == "denied:workflow") != (job.Run == 8 || !changed) {
+				t.Fatalf("changed %t: wrong denial %+v", changed, job)
+			}
 		}
 	}
 }

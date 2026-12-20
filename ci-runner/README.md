@@ -44,6 +44,8 @@ Set `CI_CANCEL_DENIED_RUNS=1` to let the listener use the operator's authenticat
 an explicitly rejected **whole workflow run**. Default off. GitHub assigns jobs to a scale set
 without binding them to individual runners. The listener rechecks repository access and the same
 queued attempt, live configuration and outstanding assignment before requesting cancellation.
+Only a confirmed rejection of that queued attempt appears in `ci status`. A changed decision
+withdraws the denial while the set waits for fresh authorization.
 It never force-cancels, drops demand on request alone or gives the App extra permissions. Repository
 denials, missing evidence and API errors do not trigger cancellation. A failed request leaves
 the set blocked for rechecking. GitHub's cancel endpoint takes a run ID only: the run can still
