@@ -20,6 +20,9 @@ type Trust struct {
 type trustDenial struct {
 	run    int64
 	reason string
+	// Only a complete, explicitly rejected queued attempt may be cancelled.
+	queuedAttempt int64
+	repoID        uint64
 }
 
 func (d *trustDenial) Error() string { return d.reason }
@@ -64,6 +67,9 @@ type repository struct {
 }
 type workflowRun struct {
 	ID      int64      `json:"id"`
+	Attempt int64      `json:"run_attempt"`
+	Status  string     `json:"status"`
+	Branch  string     `json:"head_branch"`
 	Actor   actor      `json:"actor"`
 	Trigger actor      `json:"triggering_actor"`
 	Repo    repository `json:"repository"`
@@ -145,11 +151,32 @@ func (r liveREST) authorize(ctx context.Context, t Trust, repo string, ids []int
 		if err := r.call(ctx, "GET", repo, fmt.Sprintf("runs/%d", id), &run); err != nil {
 			return err
 		}
-		if run.ID != id || !run.Repo.Private || run.Repo.ID == 0 || run.Head.ID != run.Repo.ID ||
-			!strings.EqualFold(run.Repo.Name, repo) || strconv.FormatUint(run.Actor.ID, 10) != t.Actor || run.Trigger != run.Actor ||
-			(run.Event != "workflow_dispatch" && run.Event != "pull_request" && run.Event != "push") ||
-			!slices.Contains(t.Authors, run.Commit.Author.Email) {
-			return &trustDenial{run: id, reason: fmt.Sprintf("untrusted workflow run %d", id)}
+		if run.ID != id || !run.Repo.Private || run.Repo.ID == 0 || !strings.EqualFold(run.Repo.Name, repo) ||
+			run.Head.ID == 0 || run.Actor.ID == 0 || run.Trigger.ID == 0 || run.Event == "" || run.Commit.Author.Email == "" {
+			return fmt.Errorf("missing or inconsistent trust evidence for run %d", id)
+		}
+		allowed := run.Event == "workflow_dispatch" || run.Event == "pull_request" || run.Event == "push"
+		if run.Event == "schedule" {
+			// Run responses contain a minimal repository without the default branch.
+			var metadata struct {
+				repository
+				DefaultBranch string `json:"default_branch"`
+			}
+			if err := r.call(ctx, "GET", repo, "", &metadata); err != nil {
+				return err
+			}
+			if metadata.repository != run.Repo || metadata.DefaultBranch == "" || run.Branch == "" {
+				return fmt.Errorf("missing or inconsistent default branch evidence for run %d", id)
+			}
+			allowed = run.Branch == metadata.DefaultBranch
+		}
+		if !allowed || run.Head.ID != run.Repo.ID || strconv.FormatUint(run.Actor.ID, 10) != t.Actor ||
+			run.Trigger != run.Actor || !slices.Contains(t.Authors, run.Commit.Author.Email) {
+			denial := &trustDenial{run: id, reason: fmt.Sprintf("untrusted workflow run %d", id), repoID: run.Repo.ID}
+			if run.Status == "queued" && run.Attempt > 0 {
+				denial.queuedAttempt = run.Attempt
+			}
+			return denial
 		}
 	}
 	return nil

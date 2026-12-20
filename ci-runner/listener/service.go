@@ -24,6 +24,7 @@ import (
 // answers the listener's slots from the spool with the sets' runner configs.
 type Service struct {
 	Authorize func(context.Context, Trust, string, []int64) error
+	CancelRun func(context.Context, string, int64) error
 	pressure  pressure
 	Paths     Paths
 	Log       *slog.Logger
@@ -785,6 +786,9 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 			}
 			s.mu.Unlock()
 			s.Log.Warn("runner denied", "repo", m.Set.Repo, "runs", runs, "err", err)
+			if !repoWide && denial != nil && slices.Contains(runs, denial.run) {
+				s.cancelDenied(ctx, m.Set, policy, denial)
+			}
 			return
 		}
 	}

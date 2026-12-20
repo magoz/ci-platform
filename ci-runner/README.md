@@ -27,7 +27,9 @@ Set `CI_PERSONAL_LOGIN` to the lowercase GitHub login, `CI_TRUSTED_ACTOR_ID` to 
 ID and `CI_TRUSTED_AUTHORS` to a single-quoted, space-separated list of author emails.
 The listener must own all enabled slots. Before registration it checks the App's view of
 collaborators (only that ID by default), private same-repo runs, initiator, rerun actor and head
-author. The job-start hook checks the actual run against the IDs sent with its JIT config.
+author. Scheduled runs also require the repository's current default branch. The job-start hook
+checks the actual run against the IDs sent with its JIT config. A schedule can omit the sender:
+the hook checks both actors, the cron payload, repository and default ref, plus any sender.
 An anonymous assignment waits for GitHub to name it. A denied run can block its whole set.
 After a failed check the listener pauses that set for 15 seconds. A repository denial or
 an API timeout pauses all sets of that repository. Other repositories can use the slots
@@ -37,6 +39,15 @@ cancels its own rejected gate; transient API errors remain retryable. Inspect `c
 for details. Only install on exclusively controlled repositories: email is
 metadata, not a signature, and trusted workflows control what code they check out. Local
 Box snapshots check author email at submission; the operator must trust the snapshot.
+
+Set `CI_CANCEL_DENIED_RUNS=1` to let the listener use the operator's authenticated `gh` to cancel
+an explicitly rejected **whole workflow run**. Default off. GitHub assigns jobs to a scale set
+without binding them to individual runners. The listener rechecks repository access and the same
+queued attempt, live configuration and outstanding assignment before requesting cancellation.
+It never force-cancels, skips a waiting run or gives the App additional permissions. Repository
+denials, missing evidence and API errors do not trigger cancellation. A failed request leaves
+the set blocked for rechecking. GitHub's cancel endpoint takes a run ID only: the run can still
+change state between the last check and the request.
 
 `CI_READ_ONLY_EXCEPTION=owner/repo:reader-id` permits one named reader on exactly one
 private repository with forking disabled. Onboarding and each registration verify all five
