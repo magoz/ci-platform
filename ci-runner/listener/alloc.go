@@ -77,6 +77,9 @@ func Plan(l *Ledger, config Config, sets []SetRef, free []int, now time.Time) ([
 	})
 	used := l.Used()
 	room := func(class Class) bool {
+		if !config.fits(l, used, class) {
+			return false
+		}
 		if class == Gate || class == Normal {
 			return used[Gate]+used[Normal] < config.Heavy
 		}
@@ -84,7 +87,7 @@ func Plan(l *Ledger, config Config, sets []SetRef, free []int, now time.Time) ([
 	}
 	// A normal job not aged (rank 3) also within the normal cap.
 	capped := func(d *Demand) bool {
-		return d.Class == Normal && d.Rank == 3 && used[Normal] >= config.NormalCap()
+		return d.Class == Normal && d.Rank == 3 && used[Normal]+l.expensiveLights() >= config.NormalCap()
 	}
 	var mints []Mint
 	for i := range demand {

@@ -31,10 +31,34 @@ mkdir -p "$dir"
 state=$dir/rootlesskit
 rm -rf "$state"
 
-exec rootlesskit \
+command=(rootlesskit \
   --state-dir="$state" \
   --net=pasta --pasta-binary="$CI_RUNNER_DIR/bin/ci-pasta" \
   --disable-host-loopback --port-driver=none \
   --copy-up=/etc \
   --pidns --propagation=rslave \
-  "$CI_RUNNER_DIR/bin/ci-slot-inner" "$slot"
+  "$CI_RUNNER_DIR/bin/ci-slot-inner" "$slot")
+if [[ -z ${CI_GUARD_SLICE:-} ]]; then exec "${command[@]}"; fi
+
+# Stay outside the mount and PID namespaces. Leave the slot's main process
+# when either child ends: systemd's KillMode=control-group clears this exact
+# invocation. No cross-user signals, reused PIDs or access to the job's files.
+nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+watch_slot() {
+  local stop=${CI_RUNNER_SPOOL:-/var/lib/ci-runner}/jit/stop-$slot started=0 requested
+  while true; do
+    if [[ -r $stop ]] && IFS= read -r requested <"$stop" && [[ $requested == "$nonce" ]]; then
+      printf 'slot %s: listener requested teardown\n' "$slot" >&2
+      return 1
+    fi
+    if ((started == 0)) && [[ -d $state/job-$nonce ]]; then started=$((SECONDS + 3300)); fi
+    if ((started > 0 && SECONDS >= started)); then
+      printf 'slot %s: local 55 minute deadline exceeded\n' "$slot" >&2
+      return 1
+    fi
+    sleep 2
+  done
+}
+"${command[@]}" "$nonce" &
+watch_slot &
+wait -n

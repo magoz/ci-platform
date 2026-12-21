@@ -77,7 +77,11 @@ else
 # wait for the answer that carries it, the config and the repository. The listener answers only
 # when a job waits within its class's budget (ci-runner.md § The listener), so this can wait long.
 # A new config.env meanwhile (an apply, a drain) withdraws the request and starts the slot over.
-nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+if [[ $# == 2 && $2 =~ ^[0-9a-f]{32}$ ]]; then
+  nonce=$2
+else
+  nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+fi
 request=$SPOOL/requests/slot-$slot
 answer=$SPOOL/jit/slot-$slot
 config_time=$(stat -c %Y "$CI_RUNNER_DIR/config.env")
@@ -105,6 +109,7 @@ until read_answer; do
   fi
   sleep 1
 done
+if [[ $# == 2 ]]; then mkdir "$root/rootlesskit/job-$nonce"; fi
 if [[ $jitconfig == private:1 && $repo =~ ^private/([0-9a-f]{32})$ ]]; then
   exec "$CI_RUNNER_DIR/bin/ci-private" slot "$slot" "$nonce" "${BASH_REMATCH[1]}"
 fi

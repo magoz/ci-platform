@@ -13,12 +13,13 @@ import (
 // starting (a runner on its way: the set's oldest waiting jobs) and running, each with its
 // repository, run, job and first sight; and `order`, the waiting jobs in the allocator's order.
 type QueueV2 struct {
-	Pressure   pressure   `json:"pressure"`
-	History    []finished `json:"history,omitempty"`
-	CacheHits  int        `json:"apiCacheHits"`
-	CacheReads int        `json:"apiCacheReads"`
-	Version    int        `json:"version"`
-	At         int64      `json:"at"`
+	Local      *localStatus `json:"local,omitempty"`
+	Pressure   pressure     `json:"pressure"`
+	History    []finished   `json:"history,omitempty"`
+	CacheHits  int          `json:"apiCacheHits"`
+	CacheReads int          `json:"apiCacheReads"`
+	Version    int          `json:"version"`
+	At         int64        `json:"at"`
 	// The repositories the listener serves (CI_LISTENER_REPOS, but the ones left out: their client or
 	// a set failed): merge-queue reads their runs here, and a left-out one's stalls are not the
 	// listener's.
@@ -30,6 +31,13 @@ type QueueV2 struct {
 	Classes map[Class]*QueueClass `json:"classes"`
 	Order   []QueueJob            `json:"order"`
 	Idle    []QueueRunner         `json:"idle"`
+}
+
+type localStatus struct {
+	Occupied  int  `json:"occupied"`
+	Abandoned int  `json:"abandoned"`
+	Stopping  int  `json:"stopping"`
+	Paused    bool `json:"paused"`
 }
 
 type QueueSkip struct {
@@ -99,6 +107,21 @@ func (s *Service) queueLocked(now time.Time) QueueV2 {
 	}
 	active := s.config.ActiveSlots()
 	effective := s.pressure.limit(s.config)
+	effective.residentMiB = s.pressure.ResidentMiB
+	if s.config.Slice != "" {
+		q.Local = &localStatus{Occupied: len(s.ledger.Local), Paused: s.pressure.paused() || !s.config.Enabled}
+		if s.privateSlot > 0 && s.ledger.Local[s.privateSlot] == nil {
+			q.Local.Occupied++
+		}
+		for _, r := range s.ledger.Local {
+			if r.Ended != 0 && now.Sub(time.Unix(r.Ended, 0)) >= exitGrace {
+				q.Local.Abandoned++
+			}
+			if r.Stopping {
+				q.Local.Stopping++
+			}
+		}
+	}
 	q.Slots = QueueSlots{Listener: active, Waiting: []int{},
 		Budgets: map[string]int{"heavy": effective.Heavy, "light": effective.Light, "tail": effective.Tail,
 			"gateReserve": effective.GateReserve},
@@ -107,7 +130,7 @@ func (s *Service) queueLocked(now time.Time) QueueV2 {
 		q.Slots.Listener = []int{}
 	}
 	for slot := range s.spool.Waiting(active) {
-		if slot != s.privateSlot && s.ledger.RunnerOnSlot(slot) == nil {
+		if slot != s.privateSlot && s.ledger.Local[slot] == nil && s.ledger.RunnerOnSlot(slot) == nil {
 			q.Slots.Waiting = append(q.Slots.Waiting, slot)
 		}
 	}
@@ -119,9 +142,10 @@ func (s *Service) queueLocked(now time.Time) QueueV2 {
 		}
 		q.Slots.Used[key] += n
 	}
+	q.Slots.Used["heavy"] += s.ledger.expensiveLights()
 	// The plan with no free slot: every uncovered job waits, for its budget or a slot.
 	config, _ := s.budget(effective, nil)
-	if s.privateSlot != 0 {
+	if s.privateSlot != 0 && s.ledger.Local[s.privateSlot] == nil {
 		q.Slots.Used["heavy"]++
 	}
 	_, demand := Plan(s.ledger, config, s.sets, nil, now)

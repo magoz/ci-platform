@@ -90,6 +90,24 @@ grep -Fxq 'ProtectSystem=strict' "$DIR/system/ci-runner-app-token.service" &&
 grep -Fq "== '0 0 600'" "$DIR/setup-app-token.sh" || fail 'setup checks the key is root:root 0600'
 grep -Eq '^\s*(source|\.)\s' "$DIR/bin/ci-runner-app-token" && fail 'the token script sources nothing'
 # Migration: leftovers in /home/ci/shared (not a mount) move on a later start; conflicts stay.
+(
+  # Exercise the actual outer supervisor without creating a namespace or waiting an hour.
+  CI_RUNNER_SPOOL=$T/watch
+  state=$T/state
+  nonce=second
+  slot=1
+  mkdir -p "$CI_RUNNER_SPOOL/jit" "$state"
+  source <(sed -n '/^watch_slot()/,/^}/p' "$DIR/bin/ci-slot")
+  printf 'first\n' >"$CI_RUNNER_SPOOL/jit/stop-1"
+  sleep() { printf 'second\n' >"$CI_RUNNER_SPOOL/jit/stop-1"; echo reached; }
+  result=$(watch_slot 2>&1 || true)
+  [[ $result == $'reached\nslot 1: listener requested teardown' ]] || fail 'stop crossed slot generations'
+  rm "$CI_RUNNER_SPOOL/jit/stop-1"
+  mkdir "$state/job-$nonce"
+  sleep() { SECONDS=$((SECONDS+3301)); }
+  result=$(watch_slot 2>&1 || true)
+  [[ $result == *'local 55 minute deadline exceeded' ]] || fail 'missing local deadline'
+)
 grep -Fq '! mountpoint -q "$shared"' "$DIR/bin/ci-slot-inner" || fail 'migration must resume leftovers'
 grep -Fq 'tmpfs "$HOME/slots"' "$DIR/bin/ci-slot-inner" || fail 'same path: other slots must be hidden'
 grep -Fxq 'CI_SAME_PATH=0' "$FIXTURE" || grep -Fxq 'CI_SAME_PATH=1' "$FIXTURE" ||

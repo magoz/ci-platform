@@ -23,12 +23,13 @@ import (
 // scale set (`<repo>-<class>`), one ledger of their jobs and its runners, and the allocator, which
 // answers the listener's slots from the spool with the sets' runner configs.
 type Service struct {
-	Authorize func(context.Context, Trust, string, []int64) error
-	CancelRun func(context.Context, string, int64) error
-	pressure  pressure
-	Paths     Paths
-	Log       *slog.Logger
-	Now       func() time.Time
+	Authorize                 func(context.Context, Trust, string, []int64) error
+	CancelRun                 func(context.Context, string, int64) error
+	pressure                  pressure
+	criticalSince, lastSample time.Time
+	Paths                     Paths
+	Log                       *slog.Logger
+	Now                       func() time.Time
 	// NewSets builds a repository's scale-set client with a token (live: NewLiveSets).
 	NewSets func(repo, token string) (Sets, error)
 	REST    REST
@@ -152,6 +153,9 @@ func (s *Service) Init() error {
 	}
 	ledger, err := LoadLedger(s.statePath())
 	if err != nil {
+		if config.Slice != "" {
+			return fmt.Errorf("cannot recover CI reservations: %w", err)
+		}
 		s.Log.Warn("state.json does not parse: starting empty", "err", err)
 	}
 	ledger.StampLost(s.Now())
@@ -601,7 +605,7 @@ func (s *Service) tick(ctx context.Context) {
 	now := s.Now()
 	config := s.config
 	if config.Adaptive {
-		s.pressure = samplePressure()
+		s.pressure = samplePressure(config.Slice)
 		config = s.pressure.limit(config)
 	} else {
 		s.pressure = pressure{}
@@ -611,6 +615,7 @@ func (s *Service) tick(ctx context.Context) {
 		s.Log.Info("assignment not made again: dropped", "job", key.String())
 	}
 	waiting := s.spool.Waiting(config.ActiveSlots())
+	s.guard(now)
 	var retire, lost []*Runner
 	for _, r := range s.ledger.runnersSorted() {
 		if r.Slot == 0 {
@@ -651,12 +656,19 @@ func (s *Service) tick(ctx context.Context) {
 	}
 	var free []int
 	for _, slot := range sortedKeys(waiting) {
-		if s.minting[slot] || now.Sub(s.lastMint[slot]) < mintInterval || s.ledger.RunnerOnSlot(slot) != nil {
+		if s.minting[slot] || now.Sub(s.lastMint[slot]) < mintInterval || s.ledger.RunnerOnSlot(slot) != nil || s.ledger.Local[slot] != nil {
 			continue
 		}
 		free = append(free, slot)
 	}
 	var mints []Mint
+	if config.Slice != "" {
+		config.residentMiB = s.pressure.ResidentMiB
+		if now.UnixMilli() < s.ledger.NextStart {
+			free = nil
+		}
+		free = free[:min(len(free), 1)]
+	}
 	if s.clients != nil {
 		var demand []Demand
 		// Keep all sets visible in queue.json. Only scheduling skips the failed sets.
@@ -670,6 +682,9 @@ func (s *Service) tick(ctx context.Context) {
 		}
 		preview, _ := Plan(s.ledger, config, eligible, free, now)
 		s.privateCapacity(config, free, waiting, preview)
+		if config.Slice != "" && now.UnixMilli() < s.ledger.NextStart {
+			free = nil
+		}
 		config, free = s.budget(config, free)
 		mints, demand = Plan(s.ledger, config, eligible, free, now)
 		normal := s.ledger.Used()[Normal]
@@ -819,11 +834,26 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 	r := &Runner{Name: name, ID: runnerID, Repo: m.Set.Repo, Set: m.Set.Name, Class: m.Set.Class,
 		Slot: m.Slot, Nonce: nonce, Minted: now}
 	s.ledger.Runners[name] = r
-	s.saveLocked()
-	if s.Authorize != nil && (!s.config.Enabled || !policy.equal(s.config.Trust) ||
+	if s.config.Slice != "" {
+		// Persist before publishing. Even a crash before unlinking the request
+		// must leave the entire local reservation intact.
+		p := samplePressure(s.config.Slice)
+		if p.paused() || p.ResidentMiB+cost(m.Set.Class, len(s.config.HeavyJobs) > 0) > s.config.MemoryMiB ||
+			readNonce(filepath.Join(s.spool.Requests, fmt.Sprintf("slot-%d", m.Slot))) != nonce {
+			err = fmt.Errorf("pressure changed during registration")
+		} else {
+			s.ledger.Local[m.Slot] = &reservation{Name: name, Nonce: nonce, Class: r.Class, Since: s.Now().Unix(), Expensive: r.Class == Light && len(s.config.HeavyJobs) > 0}
+			s.ledger.NextStart = s.Now().Add(startSpacing).UnixMilli()
+		}
+	}
+	if err == nil {
+		err = s.saveLocked()
+	}
+	if err == nil && s.Authorize != nil && (!s.config.Enabled || !policy.equal(s.config.Trust) ||
 		!slices.Equal(runs, waitingRuns(s.ledger, m.Set.Name))) {
 		err = fmt.Errorf("demand or trust changed while registering runner")
-	} else {
+	}
+	if err == nil {
 		if s.Authorize == nil {
 			runs = nil
 		}
@@ -831,6 +861,7 @@ func (s *Service) mint(ctx context.Context, m Mint, nonce, prefix string) {
 	}
 	if err != nil {
 		s.ledger.DropRunner(name)
+		delete(s.ledger.Local, m.Slot)
 		s.saveLocked()
 	}
 	s.mu.Unlock()

@@ -23,6 +23,20 @@ Shared-write repositories keep hosted CI; private jobs require explicit local su
 
 ## Host policy
 
+For Linux cgroup v2 set `CI_ADAPTIVE=1`, `CI_GUARD_SLICE` to the runner user's absolute
+cgroup directory, and `CI_GUARD_MIB` below its memory throttle. Starts are five seconds apart.
+Admission uses the larger of the slice working set and reserved memory (5120 MiB per heavy
+job, 1536 per light job, 512 per tail job). With `CI_HEAVY_JOBS` set to space-separated job
+names, light runners also consume heavy capacity until identified as cheaper jobs.
+
+Missing measurements or severe memory or I/O pressure pause admission. Sustained local
+pressure above three quarters of the memory budget sheds one job after 45 seconds, then at
+most one per minute. A GitHub completion leaves the slot charged until its next request.
+After 90 seconds the listener requests teardown for that invocation alone. The outer slot
+supervisor also enforces a 55 minute deadline after pickup without the listener. Keep workflow
+timeouts below this bound. Deploy both scripts with the listener while drained. The optional
+`local` object in queue.json reports occupancy, abandoned slots, stops and paused admission.
+
 Set `CI_PERSONAL_LOGIN` to the lowercase GitHub login, `CI_TRUSTED_ACTOR_ID` to its numeric
 ID and `CI_TRUSTED_AUTHORS` to a single-quoted, space-separated list of author emails.
 The listener must own all enabled slots. Before registration it checks the App's view of

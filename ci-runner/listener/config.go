@@ -20,6 +20,12 @@ type Config struct {
 	Personal string
 	Trust    Trust
 	Adaptive bool
+	// An opt-in local guard for Linux cgroup v2. HeavyJobs also charges an expensive
+	// job in a light set against the shared heavy budget.
+	Slice       string
+	MemoryMiB   int
+	residentMiB int // sampled only for the current plan
+	HeavyJobs   []string
 	// CI_CANCEL_DENIED_RUNS: use the operator's gh to clear rejected queued runs.
 	CancelDenied bool
 	// CI_ENABLED: 0 drains (no runner configs; running jobs finish).
@@ -149,6 +155,9 @@ func NewConfig(values map[string]string) (Config, error) {
 		Personal:     strings.ToLower(get("CI_PERSONAL_LOGIN", "")),
 		Trust:        Trust{Actor: get("CI_TRUSTED_ACTOR_ID", ""), Authors: strings.Fields(get("CI_TRUSTED_AUTHORS", "")), Reader: get("CI_READ_ONLY_EXCEPTION", "")},
 		Adaptive:     number("CI_ADAPTIVE", "0", 0, 1) == 1,
+		Slice:        get("CI_GUARD_SLICE", ""),
+		MemoryMiB:    number("CI_GUARD_MIB", "0", 0, 1<<24),
+		HeavyJobs:    strings.Fields(get("CI_HEAVY_JOBS", "")),
 		CancelDenied: number("CI_CANCEL_DENIED_RUNS", "0", 0, 1) == 1,
 		Enabled:      get("CI_ENABLED", "1") == "1",
 		Slots:        number("CI_SLOTS", "16", 1, 19),
@@ -165,6 +174,10 @@ func NewConfig(values map[string]string) (Config, error) {
 		RunnerGroup:  number("CI_LISTENER_RUNNER_GROUP", "1", 1, 1<<30),
 		TokenMargin:  seconds("CI_LISTENER_TOKEN_MARGIN", "900", 360),
 		Quiet:        seconds("CI_LISTENER_QUIET", "180", 0),
+	}
+	if (config.Slice != "" || config.MemoryMiB != 0 || len(config.HeavyJobs) > 0) &&
+		(!config.Adaptive || config.MemoryMiB < heavyMiB || !strings.HasPrefix(config.Slice, "/sys/fs/cgroup/")) {
+		problems = append(problems, errors.New("CI guard needs CI_ADAPTIVE=1, CI_GUARD_SLICE under /sys/fs/cgroup/ and CI_GUARD_MIB >= 5120"))
 	}
 	if config.GateReserve > config.Heavy {
 		problems = append(problems, fmt.Errorf("CI_LISTENER_GATE_RESERVE is %d, above CI_LISTENER_HEAVY (%d)",

@@ -80,9 +80,14 @@ const requeueGrace = 3 * time.Minute
 // Ledger is the listener's state: the sets' jobs and its runners. Kept on disk (state.json) so a
 // restart, a kill -9 included, resumes it.
 type Ledger struct {
-	History []finished         `json:"history,omitempty"`
-	Jobs    map[string]*Job    `json:"jobs"`
-	Runners map[string]*Runner `json:"runners"`
+	// A GitHub completion releases the remote runner. Only evidence from the slot
+	// releases its local reservation, even across a listener restart.
+	Local     map[int]*reservation `json:"local,omitempty"`
+	NextStart int64                `json:"nextStart,omitempty"`
+	NextShed  int64                `json:"nextShed,omitempty"`
+	History   []finished           `json:"history,omitempty"`
+	Jobs      map[string]*Job      `json:"jobs"`
+	Runners   map[string]*Runner   `json:"runners"`
 	// The placeholders made so far (their keys are unique).
 	Placeholders int `json:"placeholders"`
 }
@@ -108,7 +113,7 @@ func (l *Ledger) record(key JobKey, result string, now time.Time) {
 }
 
 func NewLedger() *Ledger {
-	return &Ledger{Jobs: map[string]*Job{}, Runners: map[string]*Runner{}}
+	return &Ledger{Jobs: map[string]*Job{}, Runners: map[string]*Runner{}, Local: map[int]*reservation{}}
 }
 
 // LoadLedger reads state.json; none (or one that does not parse: said by the caller) is empty.
@@ -129,6 +134,9 @@ func LoadLedger(path string) (*Ledger, error) {
 	}
 	if ledger.Runners == nil {
 		ledger.Runners = map[string]*Runner{}
+	}
+	if ledger.Local == nil {
+		ledger.Local = map[int]*reservation{}
 	}
 	return ledger, nil
 }
@@ -379,6 +387,11 @@ func (l *Ledger) DropJob(key JobKey) {
 // holds no slot and runs nothing on the box: none.
 func (l *Ledger) Used() map[Class]int {
 	used := map[Class]int{}
+	for _, local := range l.Local {
+		if l.Runners[local.Name] == nil {
+			used[local.Class]++
+		}
+	}
 	for _, r := range l.Runners {
 		if r.Lost == "" {
 			used[r.Class]++

@@ -15,10 +15,10 @@ import (
 var pendingPrivate = regexp.MustCompile(`^private-([0-9a-f]{32})$`)
 var activePrivate = regexp.MustCompile(`^active-([1-9]|1[0-9])-([0-9a-f]{32})-([0-9a-f]{32})$`)
 
-func (s Spool) private(waiting map[int]string, candidates []int) (int, error) {
+func (s Spool) private(waiting map[int]string, candidates []int) (int, string, error) {
 	files, err := os.ReadDir(s.Answers)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	var pending string
 	for _, file := range files {
@@ -36,25 +36,31 @@ func (s Spool) private(waiting map[int]string, candidates []int) (int, error) {
 		slot, _ := strconv.Atoi(m[1])
 		switch nonce := waiting[slot]; {
 		case nonce == "":
-			return slot, nil
+			return slot, m[2], nil
 		case nonce == m[2]:
 			// Crash between rename and answer. Only this nonce may consume it.
-			return slot, s.privateAnswer(slot, nonce, m[3])
+			if s.Answered(slot, nonce) {
+				return slot, nonce, nil
+			}
+			if len(candidates) == 0 {
+				return 0, "", nil
+			}
+			return slot, nonce, s.privateAnswer(slot, nonce, m[3])
 		default:
-			return 0, os.Remove(filepath.Join(s.Answers, file.Name()))
+			return 0, "", os.Remove(filepath.Join(s.Answers, file.Name()))
 		}
 	}
 	if pending == "" || len(candidates) == 0 {
-		return 0, nil
+		return 0, "", nil
 	}
 	// Prefer a warm slot. No slot is reserved when no private job waits.
 	slot := candidates[len(candidates)-1]
 	nonce := waiting[slot]
 	dest := fmt.Sprintf("active-%d-%s-%s", slot, nonce, pending)
 	if err := os.Rename(filepath.Join(s.Answers, "private-"+pending), filepath.Join(s.Answers, dest)); err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return slot, s.privateAnswer(slot, nonce, pending)
+	return slot, nonce, s.privateAnswer(slot, nonce, pending)
 }
 
 func (s Spool) privateAnswer(slot int, nonce, key string) error {
@@ -68,7 +74,7 @@ func (s Spool) privateAnswer(slot int, nonce, key string) error {
 // Plan GitHub demand first, then offer only capacity left over from that pass.
 func (s *Service) privateCapacity(config Config, free []int, waiting map[int]string, mints []Mint) {
 	used := s.ledger.Used()
-	heavy, normal := used[Gate]+used[Normal], used[Normal]
+	heavy, normal := used[Gate]+used[Normal], used[Normal]+s.ledger.expensiveLights()
 	for _, m := range mints {
 		if m.Set.Class == Normal || m.Set.Class == Gate {
 			heavy++
@@ -78,10 +84,10 @@ func (s *Service) privateCapacity(config Config, free []int, waiting map[int]str
 		}
 	}
 	var candidates []int
-	if heavy < config.Heavy && normal < config.NormalCap() {
+	if heavy < config.Heavy && normal < config.NormalCap() && config.fits(s.ledger, used, Normal) {
 		candidates = free[len(mints):]
 	}
-	slot, err := s.spool.private(waiting, candidates)
+	slot, nonce, err := s.spool.private(waiting, candidates)
 	if err != nil {
 		s.Log.Error("private slot", "error", err)
 		// If we cannot read the reservation, do not release its budget.
@@ -89,12 +95,17 @@ func (s *Service) privateCapacity(config Config, free []int, waiting map[int]str
 			slot = -1
 		}
 	}
+	if config.Slice != "" && slot > 0 && s.ledger.Local[slot] == nil {
+		s.ledger.Local[slot] = &reservation{Private: true, Nonce: nonce, Class: Normal, Since: s.Now().Unix()}
+		s.ledger.NextStart = s.Now().Add(startSpacing).UnixMilli()
+	}
 	s.privateSlot = slot
 }
 
 func (s *Service) budget(config Config, free []int) (Config, []int) {
-	if s.privateSlot != 0 {
-		config.Heavy--
+	if s.privateSlot != 0 && s.ledger.Local[s.privateSlot] == nil {
+		config.Heavy = max(0, config.Heavy-1)
+		config.MemoryMiB -= heavyMiB
 		free = slices.DeleteFunc(free, func(n int) bool { return n == s.privateSlot })
 	}
 	return config, free
