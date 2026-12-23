@@ -19,6 +19,8 @@ The deployment must assemble this directory with four host files before running 
 
 Use the host wrappers for `install.sh`, `setup-root.sh` and `setup-app-token.sh`. The last two
 require root. App private keys stay on the host. Adding credentials never registers repositories.
+`setup-app-token.sh` replaces the token script every account shares, so it also updates and renews
+the others' services. `ci runner doctor` fails when an account's token missed a renewal.
 Shared-write repositories keep hosted CI unless `CI_SHARED_REPOS` names everyone in them; private
 jobs require explicit local submission.
 
