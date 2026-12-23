@@ -78,7 +78,9 @@ permission flags and the read role. The reader can never trigger a Box job.
 where the named accounts may hold any role, admin included. Any other account blocks the
 repository. They never become trusted: a run one of them started or reran, or whose pull request
 they opened, is refused, and so are schedules and merge queue gates there, which name the owner
-whoever wrote what they run. Send those runs to hosted runners in the workflow, or they are denied.
+whoever wrote what they run. Send those runs to hosted runners in the workflow, or they are
+denied. The organization's App needs Members read-only: without it GitHub hides private members
+from the check.
 
 It decides whose **runs** start here, not whose code they contain. The owner's runs include what
 others merged or pushed to a branch the owner then runs, workflow files too. The head commit's

@@ -11,7 +11,9 @@
 # curl on stdin, never on a command line; the token is never printed or logged. The App's two ids
 # come from /etc/ci-runner/github-app.conf (root's: `APP_ID=<number>`, `INSTALLATION_ID=<number>`),
 # read by pattern, never sourced. The token asks for no more than the listener needs: Actions read
-# (runs, jobs), Administration write (self-hosted runners: list, delete, JIT configs), Metadata read.
+# (runs, jobs), Administration write (self-hosted runners: list, delete, JIT configs), Metadata read,
+# and an organization's Members read when the App has it: without it GitHub leaves private members
+# out of a repository's collaborators, and the listener cannot see who else has access.
 set -euo pipefail
 
 CONF=${CI_RUNNER_APP_CONF:-/etc/ci-runner/github-app.conf}
@@ -48,13 +50,22 @@ account=${CI_RUNNER_APP_ACCOUNT:-${CI_PERSONAL_LOGIN:-}}
 [[ $account =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]] || die 'invalid GitHub account'
 kind=Organization
 [[ $account != "${CI_PERSONAL_LOGIN:-}" ]] || kind=User
-app_api -X GET "$API/app/installations/$installation" |
-  jq -e --arg owner "$account" --arg kind "$kind" '.account.type == $kind and
-    (.account.login | ascii_downcase) == $owner' >/dev/null ||
+found=$(app_api -X GET "$API/app/installations/$installation") ||
+  die "GitHub does not answer for installation $installation"
+jq -e --arg owner "$account" --arg kind "$kind" '.account.type == $kind and
+    (.account.login | ascii_downcase) == $owner' <<<"$found" >/dev/null ||
   die "installation $installation not verified for $account"
 
+asked='{"permissions":{"actions":"read","administration":"write","metadata":"read"}}'
+if [[ $kind == Organization ]]; then
+  if jq -e '.permissions.members // empty' <<<"$found" >/dev/null; then
+    asked=$(jq -c '.permissions.members = "read"' <<<"$asked")
+  else
+    echo 'ci-runner-app-token: the App lacks Members read: private members with access stay unseen' >&2
+  fi
+fi
 response=$(
-  app_api -X POST -d '{"permissions":{"actions":"read","administration":"write","metadata":"read"}}' \
+  app_api -X POST -d "$asked" \
     "$API/app/installations/$installation/access_tokens"
 ) || die "GitHub refused the installation token (App $app, installation $installation)"
 
