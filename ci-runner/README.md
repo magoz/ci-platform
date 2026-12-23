@@ -56,6 +56,11 @@ for details. Install on repositories you control alone, or name who else has acc
 metadata, not a signature, and trusted workflows control what code they check out. Local
 Box snapshots check author email at submission; the operator must trust the snapshot.
 
+GitHub lists an organization's private members to an App only if it has Members read-only. Without
+it someone with access can go unseen, in any organization repository. `ci runner doctor` names
+those organizations, and `CI_SHARED_REPOS` repositories are refused there. After granting it, run
+`setup-app-token.sh` again if the token script is older.
+
 Set `CI_CANCEL_DENIED_RUNS=1` to let the listener use the operator's authenticated `gh` to cancel
 an explicitly rejected **whole workflow run**. Default off. GitHub assigns jobs to a scale set
 without binding them to individual runners. The listener rechecks repository access and the same
@@ -78,7 +83,8 @@ permission flags and the read role. The reader can never trigger a Box job.
 where the named accounts may hold any role, admin included. Any other account blocks the
 repository. They never become trusted: a run one of them started or reran, or whose pull request
 they opened, is refused, and so are schedules and merge queue gates there, which name the owner
-whoever wrote what they run. Send those runs to hosted runners in the workflow, or they are denied.
+whoever wrote what they run. Send those runs to hosted runners in the workflow, or they are
+denied. An organization's App needs Members read-only, or the repository is refused (above).
 
 It decides whose **runs** start here, not whose code they contain. The owner's runs include what
 others merged or pushed to a branch the owner then runs, workflow files too. The head commit's

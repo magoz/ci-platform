@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,6 +154,12 @@ func (r liveREST) exclusive(ctx context.Context, t Trust, repo string) error {
 		if !slices.Contains(members, id) &&
 			(len(users) != 2 || repo != exception || id != reader || !user.readOnly()) {
 			return &trustDenial{reason: "repository has an unapproved collaborator or writer"}
+		}
+	}
+	// GitHub leaves an organization's private members out for an App that cannot read them.
+	if dir := tokenDir(r.tokenDir, repo); members != nil && dir != r.tokenDir {
+		if _, err := os.Stat(filepath.Join(dir, "members")); err != nil {
+			return &trustDenial{reason: "the App cannot read the organization's members, so others with access may be unseen"}
 		}
 	}
 	if len(users) > 1 || members != nil {

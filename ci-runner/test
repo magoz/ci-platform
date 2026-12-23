@@ -151,10 +151,12 @@ cat >"$A/bin/curl" <<'EOF'
 printf '%s\n' "$*" >"$APP_T/curl.args"
 cat >"$APP_T/curl.stdin"
 if [[ $* == *'-X GET'* ]]; then
-  printf '{"account":{"login":"%s","type":"%s"}}\n' "${FAKE_LOGIN:-acme}" "${FAKE_TYPE:-User}"
+  printf '{"account":{"login":"%s","type":"%s"},"permissions":{%s}}\n' "${FAKE_LOGIN:-acme}" \
+    "${FAKE_TYPE:-User}" "${FAKE_PERMISSIONS:-}"
   exit
 fi
-printf '{"token": "ghs_testtoken123", "expires_at": "%s"}\n' "$(date -u -d '+1 hour' +%FT%TZ)"
+printf '{"token": "ghs_testtoken123", "expires_at": "%s", "permissions": {%s}}\n' \
+  "$(date -u -d '+1 hour' +%FT%TZ)" "${FAKE_PERMISSIONS:-}"
 EOF
 chmod +x "$A/bin/curl"
 out=$(APP_T=$A PATH=$A/bin:$PATH CI_RUNNER_APP_CONF=$A/app.conf CREDENTIALS_DIRECTORY=$A/creds \
@@ -185,6 +187,13 @@ printf '%s.%s' "$h" "$p" | openssl dgst -sha256 -verify "$A/pub.pem" -signature 
   FAKE_LOGIN=Example-Org "$DIR/bin/ci-runner-app-token" >"$A/log" 2>&1
   [[ $(stat -c %a "$RUNTIME_DIRECTORY/token") == 400 ]] || fail 'organization token permissions'
   if grep -q 'ghs_testtoken123' "$A/log"; then fail 'organization token logged'; fi
+  if grep -q '"members"' "$A/curl.args"; then fail 'a permission the App lacks is not asked for'; fi
+  grep -q 'lacks Members read' "$A/log" || fail 'an App that cannot read members says so'
+  FAKE_LOGIN=example-org FAKE_PERMISSIONS='"members":"read"' "$DIR/bin/ci-runner-app-token" >"$A/log" 2>&1
+  grep -q '"members":"read"' "$A/curl.args" || fail 'an organization token reads members'
+  [[ -e $RUNTIME_DIRECTORY/members ]] || fail 'a token that reads members says so beside it'
+  FAKE_LOGIN=example-org "$DIR/bin/ci-runner-app-token" >"$A/log" 2>&1
+  [[ ! -e $RUNTIME_DIRECTORY/members ]] || fail 'a token that lost Members read no longer says it'
 )
 # The listener: restarted on a crash or a kill (its sessions then answer 409, which it waits out),
 # never on a config it refuses; its runners named boxl-…; the App's key never read.

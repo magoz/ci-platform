@@ -204,6 +204,14 @@ case $MODE in
       [[ -z $problem ]] && ok "mirror of $repo fetched in the last 10 minutes" ||
         bad "mirror of $repo: $problem"
     done
+    for owner in $(live_repos | cut -d/ -f1 | tr '[:upper:]' '[:lower:]' | sort -u); do
+      [[ $owner != "${CI_PERSONAL_LOGIN,,}" ]] || continue
+      if [[ -e ${CI_APP_TOKEN_DIR:-/run/ci-runner-app}/owners/$owner/members ]]; then
+        ok "the App of $owner reads its members"
+      else
+        printf 'info: the App of %s cannot read its members: someone with access may go unseen\n' "$owner"
+      fi
+    done
     tools_node=$(cat "$OPT/tools/node/latest-$(live_config_value CI_PREWARM_NODE)" 2>/dev/null || true)
     printf 'info: prewarmed Node %s, pnpm %s\n' "${tools_node:-none}" \
       "$(ls "$OPT/tools/pnpm" 2>/dev/null | tr '\n' ' ')"
