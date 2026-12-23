@@ -89,9 +89,10 @@ not enough.
 
 The job-start hook ends the runner when it refuses a job: a failed hook alone would leave the
 steps that say `if: always()` running. It is the second check: the listener starts no runner while
-a refused run waits, but GitHub, not the listener, picks the job a started runner takes. A job
-with GitHub's debugger attached accepts commands before the hook, so someone who aims for that
-moment could still run code. This keeps colleagues' ordinary runs away, not a determined insider.
+a refused run waits, but GitHub, not the listener, picks the job a started runner takes. GitHub's
+job debugger accepts commands before the hook, so the slot makes every debugged job fail at setup,
+the owner's too. That relies on how the runner reads one timeout, and the runner updates itself:
+try a refused and a debugged job again after a new version.
 
 `CI_ADAPTIVE=1` reduces admission to half or a quarter at Linux memory PSI 15/30 or CPU
 PSI 45/75 (maximum of 10 and 60 second averages). Recovery restores configured limits.
