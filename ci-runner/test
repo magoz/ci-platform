@@ -87,6 +87,54 @@ grep -Fxq 'LoadCredential=github-app.pem:/etc/ci-runner/github-app.pem' \
 grep -Fxq 'ProtectSystem=strict' "$DIR/system/ci-runner-app-token.service" &&
   grep -Fxq 'NoNewPrivileges=yes' "$DIR/system/ci-runner-app-token.service" ||
   fail 'the token service is hardened'
+# The token script is every account's: setting one up brings the others' services along and renews
+# them, so none is left failing until its token expires.
+grep -Fq 'for template in ci-runner-app-token ci-runner-app-token@; do' "$DIR/setup-app-token.sh" &&
+  grep -Fq "'ci-runner-app-token*.timer'" "$DIR/setup-app-token.sh" ||
+  fail "setup-app-token.sh leaves other accounts' services behind"
+# Its renewals, over stand-ins for systemd and /run: one account's failure neither hides nor skips
+# another's, and a unit that starts without minting counts as failed.
+(
+  A=$T/setup-token
+  mkdir -p "$A/run/owners"/{one,two,three}
+  sed -n '/^renewed() {$/,/^((\${#failed/p' "$DIR/setup-app-token.sh" | sed "s|/run/ci-runner-app|$A/run|" >"$A/renewals"
+  die() { echo "$*"; exit 1; }
+  systemctl() {
+    case $1 in
+      list-units) printf 'ci-runner-app-token%s.timer loaded active waiting x\n' '' @one @two @three ;;
+      start)
+        echo "$2" >>"$A/started"
+        case $2 in
+          *@one.service) return 1 ;;
+          *@two.service) ;;
+          *@*) date -d '+1 hour' +%s >"$A/run/owners/three/expires" ;;
+          *) date -d '+1 hour' +%s >"$A/run/expires" ;;
+        esac ;;
+    esac
+  }
+  echo 0 >"$A/run/owners/two/expires"
+  # shellcheck disable=SC1090,SC2034
+  out=$(UNIT=ci-runner-app-token@one && source "$A/renewals") && fail 'a failed renewal fails the setup'
+  [[ $out == 'no new token from: ci-runner-app-token@one ci-runner-app-token@two '* ]] ||
+    fail "the setup names every account without a token: $out"
+  [[ $(sort -u "$A/started" | wc -l) == 4 ]] || fail 'the setup renews every account'
+)
+for unit in ci-runner-app-token ci-runner-app-token@; do
+  sed 's/^Environment=CI_RUNNER_APP_OWNER=.*/&owner CI_PERSONAL_LOGIN=acme/' "$DIR/system/$unit.service" |
+    grep -Fxq 'Environment=CI_RUNNER_APP_OWNER=owner CI_PERSONAL_LOGIN=acme' ||
+    fail "$unit.service has no line for setup-app-token.sh to fill in"
+done
+(
+  # shellcheck disable=SC1090
+  source <(sed -n '/^app_token_problem() {$/,/^}$/p' "$DIR/install.sh")
+  mkdir -p "$T/app-token"
+  [[ $(app_token_problem "$T/app-token" 10000) == 'no token' ]] || fail 'a missing token is named'
+  echo 13600 >"$T/app-token/expires"
+  [[ -z $(app_token_problem "$T/app-token" 10000) ]] || fail 'a new token is fine'
+  [[ -z $(app_token_problem "$T/app-token" 11200) ]] || fail 'a token about to be renewed is fine'
+  [[ $(app_token_problem "$T/app-token" 12000) == 'not renewed, 26 min left' ]] || fail 'a missed renewal is named'
+  [[ $(app_token_problem "$T/app-token" 13600) == expired* ]] || fail 'an expired token is named'
+)
 grep -Fq "== '0 0 600'" "$DIR/setup-app-token.sh" || fail 'setup checks the key is root:root 0600'
 grep -Eq '^\s*(source|\.)\s' "$DIR/bin/ci-runner-app-token" && fail 'the token script sources nothing'
 # Migration: leftovers in /home/ci/shared (not a mount) move on a later start; conflicts stay.

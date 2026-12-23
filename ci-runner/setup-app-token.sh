@@ -9,7 +9,8 @@
 #
 # Installs root-owned copies (nothing root runs is writable by operator): the token script in
 # /usr/local/libexec, its service and timer in /etc/systemd/system; enables the timer and mints the
-# first token. Idempotent: run it again after a change to any of them. Prints no secret.
+# first token. The other accounts' services are brought up to date and renewed too. Idempotent: run
+# it again after a change to any of them. Prints no secret.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -46,15 +47,36 @@ grep -qx 'APP_ID=[0-9][0-9]*' "$CONF" && grep -qx 'INSTALLATION_ID=[0-9][0-9]*' 
   die "$CONF needs APP_ID=<number> and INSTALLATION_ID=<number>"
 for tool in curl jq openssl; do command -v "$tool" >/dev/null || die "$tool is missing"; done
 
-install -D -o root -g root -m 0755 "$HERE/bin/ci-runner-app-token" /usr/local/libexec/ci-runner-app-token
+# The token script is every account's, so their services move with it: one left on an older unit would
+# fail at its next renewal, and its repositories' CI would stop an hour later. The units go first: an
+# older script ignores what they add, a newer one may need it.
 rendered=$(mktemp)
 trap 'rm -f -- "$rendered"' EXIT
-sed "s/^Environment=CI_RUNNER_APP_OWNER=.*/Environment=CI_RUNNER_APP_OWNER=$owner CI_PERSONAL_LOGIN=$personal/" \
-  "$HERE/system/$TEMPLATE.service" >"$rendered"
-install -o root -g root -m 0644 "$rendered" "/etc/systemd/system/$TEMPLATE.service"
-install -o root -g root -m 0644 "$HERE/system/$TEMPLATE.timer" /etc/systemd/system/
+for template in ci-runner-app-token ci-runner-app-token@; do
+  [[ $template == "$TEMPLATE" || -e /etc/systemd/system/$template.service ]] || continue
+  sed "s/^Environment=CI_RUNNER_APP_OWNER=.*/Environment=CI_RUNNER_APP_OWNER=$owner CI_PERSONAL_LOGIN=$personal/" \
+    "$HERE/system/$template.service" >"$rendered"
+  install -o root -g root -m 0644 "$rendered" "/etc/systemd/system/$template.service"
+  install -o root -g root -m 0644 "$HERE/system/$template.timer" /etc/systemd/system/
+done
 systemctl daemon-reload
-systemctl start "$UNIT.service" || die "the first token failed: journalctl -u $UNIT.service"
-systemctl enable --now "$UNIT.timer"
+install -D -o root -g root -m 0755 "$HERE/bin/ci-runner-app-token" /usr/local/libexec/ci-runner-app-token
+
+# renewed UNIT: mints UNIT's token now. A unit whose condition fails starts without error and mints
+# nothing, so its new hour is what counts.
+renewed() {
+  local dir=/run/ci-runner-app expires
+  [[ $1 != *@* ]] || dir+=/owners/${1#*@}
+  systemctl start "$1.service" && expires=$(cat "$dir/expires") && ((expires - $(date +%s) > 3000))
+}
+# Every account, whatever fails: each one left out would stop its repositories' CI.
+failed=()
+{ renewed "$UNIT" && systemctl enable --now "$UNIT.timer"; } || failed+=("$UNIT")
+timers=$(systemctl list-units --all --plain --no-legend --state=active 'ci-runner-app-token*.timer')
+while read -r timer _; do
+  unit=${timer%.timer}
+  [[ -z $unit || $unit == "$UNIT" ]] || renewed "$unit" || failed+=("$unit")
+done <<<"$timers"
+((${#failed[@]} == 0)) || die "no new token from: ${failed[*]} (journalctl -u <name>)"
 stat -c "token: %U %a (expect $owner 400)" "$OUT/token"
 printf 'expires: %s UTC\n' "$(date -u -d "@$(cat "$OUT/expires")" '+%F %T')"

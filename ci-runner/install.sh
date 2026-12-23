@@ -99,6 +99,17 @@ sets_ready_problem() {
     printf 'box-listener: %s scale sets ready, not %s (left out: %s; journalctl --user -u box-listener)' \
       "${sets:-no}" "$1" "${skipped:-none}"
 }
+# app_token_problem DIR NOW: why the App token in DIR is not being renewed, nothing when it is. The
+# timer renews it every 20 minutes for an hour, so one with under 30 minutes left missed a renewal.
+app_token_problem() {
+  local expires
+  expires=$(cat "$1/expires" 2>/dev/null) || { echo 'no token'; return; }
+  [[ $expires =~ ^[0-9]+$ ]] || { echo 'unreadable expiry'; return; }
+  if ((expires <= $2)); then echo 'expired: its repositories get no runner'
+  elif ((expires - $2 < 1800)); then echo "not renewed, $(((expires - $2) / 60)) min left"
+  fi
+}
+
 # uncovered_slots LISTENER_SLOTS SLOTS: the slots 1..SLOTS (CI_SLOTS, 16 unset) that
 # LISTENER_SLOTS (CI_LISTENER_SLOTS: numbers and ranges, spaces or commas apart) leaves out, space
 # apart; nothing when it covers them all. With the minter retired, nothing answers such a slot: it
@@ -204,9 +215,18 @@ case $MODE in
       [[ -z $problem ]] && ok "mirror of $repo fetched in the last 10 minutes" ||
         bad "mirror of $repo: $problem"
     done
-    for owner in $(live_repos | cut -d/ -f1 | tr '[:upper:]' '[:lower:]' | sort -u); do
-      [[ $owner != "${CI_PERSONAL_LOGIN,,}" ]] || continue
-      if [[ -e ${CI_APP_TOKEN_DIR:-/run/ci-runner-app}/owners/$owner/members ]]; then
+    for owner in $(live_listener_repos | cut -d/ -f1 | tr '[:upper:]' '[:lower:]' | sort -u); do
+      tokens=${CI_APP_TOKEN_DIR:-/run/ci-runner-app}
+      unit=ci-runner-app-token
+      if [[ $owner != "${CI_PERSONAL_LOGIN,,}" ]]; then tokens+=/owners/$owner unit+=@$owner; fi
+      problem=$(app_token_problem "$tokens" "$(date +%s)")
+      if [[ -z $problem ]] && systemctl is-failed --quiet "$unit.service"; then
+        problem='its last renewal failed'
+      fi
+      [[ -z $problem ]] && ok "the App token of $owner is being renewed" ||
+        bad "the App token of $owner: $problem (journalctl -u $unit)"
+      [[ $unit == *@* ]] || continue
+      if [[ -e $tokens/members ]]; then
         ok "the App of $owner reads its members"
       else
         printf 'info: the App of %s cannot read its members: someone with access may go unseen\n' "$owner"
