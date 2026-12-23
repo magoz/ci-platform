@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -87,6 +88,117 @@ func TestScopedReaderException(t *testing.T) {
 				t.Fatalf("unexpected access: %v", err)
 			}
 		})
+	}
+}
+
+func TestNamedSharedRepository(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "token"), "ghs_test")
+	write(t, filepath.Join(dir, "expires"), fmt.Sprint(time.Now().Add(time.Hour).Unix()))
+	const run = `{"id":7,"actor":{"id":42},"triggering_actor":{"id":42},
+	"repository":{"private":true,"full_name":"acme/app","id":9},
+	"head_repository":{"id":9},"event":"push","head_commit":{"author":{"email":"me@example.org"}}}`
+	const users = `[{"id":11,"role_name":"admin","permissions":{"pull":true,"push":true,"admin":true}},{"id":12,"role_name":"write"},{"id":42}]`
+	const metadata = `{"private":true,"full_name":"acme/app","id":9,"default_branch":"trunk","allow_forking":false}`
+	for _, tt := range []struct {
+		name, shared, from, to string
+		allowed                bool
+	}{
+		{"named admins", "acme/app:11,12", "", "", true},
+		{"a named member who left", "acme/app:11,12,13", "", "", true},
+		{"nobody named", "", "", "", false},
+		{"another repository", "acme/another:11,12", "", "", false},
+		{"one not named", "acme/app:11", "", "", false},
+		{"forks", "acme/app:11,12", `"allow_forking":false`, `"allow_forking":true`, false},
+		{"public", "acme/app:11,12", `"private":true`, `"private":false`, false},
+		{"owner gone", "acme/app:11,12", `,{"id":42}]`, `]`, false},
+		{"a named member's run", "acme/app:11,12", `"actor":{"id":42},"triggering_actor":{"id":42}`,
+			`"actor":{"id":11},"triggering_actor":{"id":11}`, false},
+		{"a named member's rerun", "acme/app:11,12", `"triggering_actor":{"id":42}`, `"triggering_actor":{"id":11}`, false},
+		{"a schedule in the owner's name", "acme/app:11,12", `"event":"push"`, `"event":"schedule","head_branch":"trunk"`, false},
+		{"a merge queue gate", "acme/app:11,12", `"event":"push"`, `"event":"workflow_dispatch","head_branch":"gate/pr-5"`, false},
+		{"the owner's manual run", "acme/app:11,12", `"event":"push"`, `"event":"workflow_dispatch","head_branch":"topic"`, true},
+		{"a named member's commit", "acme/app:11,12", "me@example.org", "them@example.org", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := metadata
+				switch r.URL.Path {
+				case "/repos/acme/app/collaborators":
+					body = users
+				case "/repos/acme/app/actions/runs/7":
+					body = run
+				}
+				fmt.Fprint(w, strings.ReplaceAll(body, tt.from, tt.to))
+			}))
+			defer srv.Close()
+			api := NewLiveREST(dir).(liveREST)
+			api.base = srv.URL
+			trust := Trust{Actor: "42", Authors: []string{"me@example.org"}, Shared: strings.Fields(tt.shared)}
+			err := api.authorize(context.Background(), trust, "acme/app", []int64{7})
+			// A refusal is a decision, never missing evidence.
+			var denial *trustDenial
+			if (err == nil) != tt.allowed || err != nil && !errors.As(err, &denial) {
+				t.Fatalf("unexpected decision: %v", err)
+			}
+		})
+	}
+}
+
+func TestSharedRepositoryListIsWhole(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "token"), "ghs_test")
+	write(t, filepath.Join(dir, "expires"), fmt.Sprint(time.Now().Add(time.Hour).Unix()))
+	full := `{"id":42}` + strings.Repeat(`,{"id":11}`, 99)
+	for _, tt := range []struct {
+		name, users, forking string
+		allowed              bool
+	}{
+		{"everyone else gone", `{"id":42}`, "false", true},
+		{"everyone else gone, forks allowed", `{"id":42}`, "true", false},
+		{"a full page of collaborators", full, "false", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/collaborators") {
+					fmt.Fprintf(w, "[%s]", tt.users)
+					return
+				}
+				fmt.Fprintf(w, `{"private":true,"full_name":"acme/app","allow_forking":%s}`, tt.forking)
+			}))
+			defer srv.Close()
+			api := NewLiveREST(dir).(liveREST)
+			api.base = srv.URL
+			err := api.exclusive(context.Background(), Trust{Actor: "42", Shared: []string{"acme/app:11"}}, "acme/app")
+			if (err == nil) != tt.allowed {
+				t.Fatalf("unexpected decision: %v", err)
+			}
+		})
+	}
+}
+
+func TestSharedRepositoriesAreNamedExactly(t *testing.T) {
+	for shared, valid := range map[string]bool{
+		"":                             true,
+		"acme/app:11":                  true,
+		"acme/app:11,12 acme/other:11": true,
+		"acme/app":                     false,
+		"acme/app:":                    false,
+		"acme/app:11,":                 false,
+		"acme/app:42":                  false,
+		"acme/app:011":                 false,
+		"acme/app:someone":             false,
+		"acme:11":                      false,
+		"acme/app:11 ACME/app:12":      false,
+	} {
+		trust := Trust{Actor: "42", Authors: []string{"me@example.org"}, Shared: strings.Fields(shared)}
+		if err := trust.validate(); (err == nil) != valid {
+			t.Errorf("%q: %v", shared, err)
+		}
+	}
+	a, b := Trust{Actor: "42"}, Trust{Actor: "42", Shared: []string{"acme/app:11"}}
+	if a.equal(b) || !b.equal(b) {
+		t.Error("a changed member list must count as a changed policy")
 	}
 }
 

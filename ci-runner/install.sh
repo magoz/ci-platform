@@ -48,6 +48,7 @@ declare -A FILES=(
   [bin/ci-slot]=bin/ci-slot
   [bin/ci-slot-inner]=bin/ci-slot-inner
   [bin/ci-trust.sh]=bin/ci-trust.sh
+  [bin/ci-trust-hook.sh]=bin/ci-trust-hook.sh
   [bin/ci-private]=bin/ci-private
   [bin/ci-pasta]=bin/ci-pasta
   [bin/ci-runner-reconcile]=bin/ci-runner-reconcile

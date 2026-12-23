@@ -402,8 +402,11 @@ if ((private)); then
   ' ci "$dir/source.tar" "$script")
 else
   log "runner up for $repo, waiting for its job"
+  # GitHub's job debugger takes commands before the job-start hook. It has no off switch: a timeout
+  # past .NET's limit fails such a job before its tunnel opens (runner 2.338.2, `DapDebugger.cs`).
   job=(env CI_ALLOWED_RUNS="${allowed_runs:?missing authorized runs}"
-    ACTIONS_RUNNER_HOOK_JOB_STARTED="$CI_RUNNER_DIR/bin/ci-trust.sh" ./run.sh --jitconfig "$jitconfig")
+    ACTIONS_RUNNER_DAP_TUNNEL_CONNECT_TIMEOUT_SECONDS=2147483647
+    ACTIONS_RUNNER_HOOK_JOB_STARTED="$CI_RUNNER_DIR/bin/ci-trust-hook.sh" ./run.sh --jitconfig "$jitconfig")
 fi
 set +e
 (

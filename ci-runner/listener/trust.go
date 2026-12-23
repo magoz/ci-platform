@@ -13,6 +13,8 @@ type Trust struct {
 	Actor   string
 	Authors []string
 	Reader  string // exact owner/repo:numeric-id, never a trusted actor
+	// owner/repo:id[,id...]: accounts that may hold any role there, never trusted actors.
+	Shared []string
 }
 
 // Only explicit policy decisions can stop a gate. API and token failures remain retryable.
@@ -39,11 +41,36 @@ func (t Trust) validate() error {
 			return errors.New("invalid CI_READ_ONLY_EXCEPTION: expected owner/repo:reader-id")
 		}
 	}
+	seen := map[string]bool{}
+	for _, entry := range t.Shared {
+		repo, members, _ := strings.Cut(entry, ":")
+		if !validRepo(repo) || seen[strings.ToLower(repo)] {
+			return errors.New("invalid CI_SHARED_REPOS: expected each owner/repo:id[,id...] once")
+		}
+		seen[strings.ToLower(repo)] = true
+		for _, member := range strings.Split(members, ",") {
+			other, err := strconv.ParseUint(member, 10, 64)
+			if err != nil || other == 0 || other == id || strconv.FormatUint(other, 10) != member {
+				return errors.New("invalid CI_SHARED_REPOS: expected numeric ids other than the trusted actor's")
+			}
+		}
+	}
+	return nil
+}
+
+// members are the accounts named for a shared repository, nil for any other.
+func (t Trust) members(repo string) []string {
+	for _, entry := range t.Shared {
+		if name, members, _ := strings.Cut(entry, ":"); name == repo {
+			return strings.Split(members, ",")
+		}
+	}
 	return nil
 }
 
 func (t Trust) equal(other Trust) bool {
-	return t.Actor == other.Actor && t.Reader == other.Reader && slices.Equal(t.Authors, other.Authors)
+	return t.Actor == other.Actor && t.Reader == other.Reader && slices.Equal(t.Authors, other.Authors) &&
+		slices.Equal(t.Shared, other.Shared)
 }
 
 // A JIT runner is bound to a set, not a workflow run. Check the entire waiting
@@ -82,7 +109,10 @@ type workflowRun struct {
 	} `json:"head_commit"`
 }
 
-const collaborators = "collaborators?per_page=100"
+const (
+	collaborators     = "collaborators?per_page=100"
+	collaboratorsPage = 100
+)
 
 type collaborator struct {
 	actor
@@ -107,7 +137,11 @@ func (r liveREST) exclusive(ctx context.Context, t Trust, repo string) error {
 	if err := r.call(ctx, "GET", repo, collaborators, &users); err != nil {
 		return err
 	}
+	if len(users) >= collaboratorsPage {
+		return &trustDenial{reason: "repository has more collaborators than one page lists"}
+	}
 	exception, reader, _ := strings.Cut(t.Reader, ":")
+	members := t.members(repo)
 	found := false
 	for _, user := range users {
 		id := strconv.FormatUint(user.ID, 10)
@@ -115,9 +149,12 @@ func (r liveREST) exclusive(ctx context.Context, t Trust, repo string) error {
 			found = true
 			continue
 		}
-		if len(users) != 2 || repo != exception || id != reader || !user.readOnly() {
+		if !slices.Contains(members, id) &&
+			(len(users) != 2 || repo != exception || id != reader || !user.readOnly()) {
 			return &trustDenial{reason: "repository has an unapproved collaborator or writer"}
 		}
+	}
+	if len(users) > 1 || members != nil {
 		var metadata struct {
 			AllowForking *bool  `json:"allow_forking"`
 			Private      bool   `json:"private"`
@@ -127,7 +164,7 @@ func (r liveREST) exclusive(ctx context.Context, t Trust, repo string) error {
 			return err
 		}
 		if metadata.Name != repo || !metadata.Private || metadata.AllowForking == nil || *metadata.AllowForking {
-			return &trustDenial{reason: "read-only exception requires a private repository with forks disabled"}
+			return &trustDenial{reason: "access beyond the owner requires a private repository with forks disabled"}
 		}
 	}
 	if !found {
@@ -169,6 +206,11 @@ func (r liveREST) authorize(ctx context.Context, t Trust, repo string, ids []int
 				return fmt.Errorf("missing or inconsistent default branch evidence for run %d", id)
 			}
 			allowed = run.Branch == metadata.DefaultBranch
+		}
+		// Neither says who wrote what it runs: a schedule keeps its starter whoever changed the default
+		// branch since, and the merge queue commits another's pull request as itself.
+		if t.members(repo) != nil && (run.Event == "schedule" || strings.HasPrefix(run.Branch, "gate/")) {
+			allowed = false
 		}
 		if !allowed || run.Head.ID != run.Repo.ID || strconv.FormatUint(run.Actor.ID, 10) != t.Actor ||
 			run.Trigger != run.Actor || !slices.Contains(t.Authors, run.Commit.Author.Email) {

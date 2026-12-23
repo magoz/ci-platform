@@ -153,7 +153,7 @@ func NewConfig(values map[string]string) (Config, error) {
 	}
 	config := Config{
 		Personal:     strings.ToLower(get("CI_PERSONAL_LOGIN", "")),
-		Trust:        Trust{Actor: get("CI_TRUSTED_ACTOR_ID", ""), Authors: strings.Fields(get("CI_TRUSTED_AUTHORS", "")), Reader: get("CI_READ_ONLY_EXCEPTION", "")},
+		Trust:        Trust{Actor: get("CI_TRUSTED_ACTOR_ID", ""), Authors: strings.Fields(get("CI_TRUSTED_AUTHORS", "")), Reader: get("CI_READ_ONLY_EXCEPTION", ""), Shared: strings.Fields(get("CI_SHARED_REPOS", ""))},
 		Adaptive:     number("CI_ADAPTIVE", "0", 0, 1) == 1,
 		Slice:        get("CI_GUARD_SLICE", ""),
 		MemoryMiB:    number("CI_GUARD_MIB", "0", 0, 1<<24),

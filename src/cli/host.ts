@@ -62,6 +62,6 @@ export const repo = Command.make('repo').pipe(
         dry: Flag.Boolean('dry').pipe(Flag.withDefault(false))
       },
       ({ repository, dry }) => invoke('./runtime', ['add', repository, ...(dry ? ['--dry'] : [])])
-    ).pipe(Command.withDescription('Validate exclusive access and stage a host config edit'))
+    ).pipe(Command.withDescription('Validate who has access and stage a host config edit'))
   ])
 )

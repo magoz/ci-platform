@@ -30,7 +30,7 @@ for existing in $CI_LISTENER_REPOS; do
   [[ ${other,,} != "${name,,}" ]] || die "Scale-set label collision with $existing"
 done
 [[ -z ${3:-} || $3 == --dry ]] || die 'expected --dry'
-echo "App access, exclusive owner and active workflows verified. Labels: $name-{gate,normal,light,tail}"
+echo "App access, collaborators and active workflows verified. Labels: $name-{gate,normal,light,tail}"
 [[ ${3:-} != --dry ]] || exit 0
 exec 9<"$host"
 flock -n 9 || die 'Config busy'

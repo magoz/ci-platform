@@ -19,7 +19,8 @@ The deployment must assemble this directory with four host files before running 
 
 Use the host wrappers for `install.sh`, `setup-root.sh` and `setup-app-token.sh`. The last two
 require root. App private keys stay on the host. Adding credentials never registers repositories.
-Shared-write repositories keep hosted CI; private jobs require explicit local submission.
+Shared-write repositories keep hosted CI unless `CI_SHARED_REPOS` names everyone in them; private
+jobs require explicit local submission.
 
 ## Host policy
 
@@ -50,7 +51,8 @@ an API timeout pauses all sets of that repository. Other repositories can use th
 on the next pass. Only eligible jobs count toward demand in the gate reserve statistics.
 `ci status` shows explicit workflow or repository denials. The merge queue stops and
 cancels its own rejected gate; transient API errors remain retryable. Inspect `ci runner logs`
-for details. Only install on exclusively controlled repositories: email is
+for details. Install on repositories you control alone, or name who else has access
+(`CI_SHARED_REPOS`, below): email is
 metadata, not a signature, and trusted workflows control what code they check out. Local
 Box snapshots check author email at submission; the operator must trust the snapshot.
 
@@ -72,6 +74,26 @@ the listener journal for missing evidence or a failed request.
 private repository with forking disabled. Onboarding and each registration verify all five
 permission flags and the read role. The reader can never trigger a Box job.
 
+`CI_SHARED_REPOS='owner/repo:id,id owner/other:id'` admits private repositories, forking disabled,
+where the named accounts may hold any role, admin included. Any other account blocks the
+repository. They never become trusted: a run one of them started or reran, or whose pull request
+they opened, is refused, and so are schedules and merge queue gates there, which name the owner
+whoever wrote what they run. Send those runs to hosted runners in the workflow, or they are denied.
+
+It decides whose **runs** start here, not whose code they contain. The owner's runs include what
+others merged or pushed to a branch the owner then runs, workflow files too. The head commit's
+author is checked by email, which anyone who can push can forge. A repository admin can use its
+Actions secrets in a workflow, so an owner's token stored there lets them start runs as the owner.
+Name only people whose merged code you would run yourself, and use hosted runners where that is
+not enough.
+
+The job-start hook ends the runner when it refuses a job: a failed hook alone would leave the
+steps that say `if: always()` running. It is the second check: the listener starts no runner while
+a refused run waits, but GitHub, not the listener, picks the job a started runner takes. GitHub's
+job debugger accepts commands before the hook, so the slot makes every debugged job fail at setup,
+the owner's too. That relies on how the runner reads one timeout, and the runner updates itself:
+try a refused and a debugged job again after a new version.
+
 `CI_ADAPTIVE=1` reduces admission to half or a quarter at Linux memory PSI 15/30 or CPU
 PSI 45/75 (maximum of 10 and 60 second averages). Recovery restores configured limits.
 `ci runner history` lists the last 200 observed job completions from listener state. Hosted
@@ -82,7 +104,7 @@ are conditional GitHub reads returning 304 since listener start.
 
 Point `CI_RUNNER_HOST` at the deployment directory (default `~/.config/ci/runner`).
 Use `ci runner status`, `doctor`, `logs`, `drain`, `resume`, `upgrade` and `rollback`.
-`ci repo add owner/repo --dry` checks App access, exclusive ownership, active workflows and
+`ci repo add owner/repo --dry` checks App access, who else has access, active workflows and
 runner visibility. Without `--dry` it edits only the host config. Review workflow labels,
 App administration write access and mirror SSH access before committing and upgrading.
 
