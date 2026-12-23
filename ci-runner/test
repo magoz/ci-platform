@@ -368,7 +368,7 @@ printf 'ok: ci-runner-mirror clones, fetches fresh mirrors only, fails on a fail
   if GITHUB_EVENT_PATH=$T/wrong-repo "$T/hook/bin/ci-trust.sh"; then fail 'wrong cron repo'; fi
   jq 'del(.repository.default_branch)' "$T/event" >"$T/no-default"
   if GITHUB_EVENT_PATH=$T/no-default "$T/hook/bin/ci-trust.sh"; then fail 'missing default'; fi
-  echo "CI_SHARED_REPOS='owner/other:7 owner/app:7'" >>"$T/hook/config.env"
+  echo "CI_SHARED_REPOS=$'owner/other:7\towner/app:7'" >>"$T/hook/config.env"
   if "$T/hook/bin/ci-trust.sh"; then fail 'schedule of a shared repository'; fi
   jq 'del(.schedule) | .sender.id=42' "$T/event" >"$T/dispatch"
   export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_EVENT_PATH=$T/dispatch

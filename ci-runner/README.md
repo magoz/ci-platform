@@ -82,8 +82,9 @@ whoever wrote what they run. Send those runs to hosted runners in the workflow, 
 
 It decides whose **runs** start here, not whose code they contain. The owner's runs include what
 others merged or pushed to a branch the owner then runs, workflow files too. The head commit's
-author is checked by email, which anyone who can push can forge. Name only people whose merged code
-you would run yourself, and use hosted runners where that is not enough.
+author is checked by email, which anyone who can push can forge. A repository admin can also read
+its Actions secrets, so an owner's token stored there lets them start runs as the owner. Name only
+people whose merged code you would run yourself, and use hosted runners where that is not enough.
 
 The job-start hook ends the runner when it refuses a job: a failed hook alone would leave the steps
 that say `if: always()` running.

@@ -10,9 +10,10 @@ source "$dir/config.env"
    ${GITHUB_REPOSITORY,,} == "${CI_RUNNER_REPO,,}" ]] || exit 1
 # In a repository others may write to, a schedule or a merge queue gate names the owner whoever
 # wrote what it runs (the listener's rule, trust.go).
-if [[ " ${CI_SHARED_REPOS:-}" == *" $CI_RUNNER_REPO:"* ]]; then
-  [[ $GITHUB_EVENT_NAME != schedule && ${GITHUB_REF:?} != refs/heads/gate/* ]] || exit 1
-fi
+for entry in ${CI_SHARED_REPOS:-}; do
+  [[ ${entry%%:*} != "$CI_RUNNER_REPO" ]] ||
+    [[ $GITHUB_EVENT_NAME != schedule && ${GITHUB_REF:?} != refs/heads/gate/* ]] || exit 1
+done
 jq -e --arg event "$GITHUB_EVENT_NAME" --arg actor "$CI_TRUSTED_ACTOR_ID" '
   .repository.private == true and
   # A cron payload can omit sender. The runner actor and triggering actor are checked above.

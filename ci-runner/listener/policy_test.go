@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -98,7 +99,7 @@ func TestNamedSharedRepository(t *testing.T) {
 	"repository":{"private":true,"full_name":"acme/app","id":9},
 	"head_repository":{"id":9},"event":"push","head_commit":{"author":{"email":"me@example.org"}}}`
 	const users = `[{"id":11,"role_name":"admin","permissions":{"pull":true,"push":true,"admin":true}},{"id":12,"role_name":"write"},{"id":42}]`
-	const metadata = `{"private":true,"full_name":"acme/app","allow_forking":false}`
+	const metadata = `{"private":true,"full_name":"acme/app","id":9,"default_branch":"trunk","allow_forking":false}`
 	for _, tt := range []struct {
 		name, shared, from, to string
 		allowed                bool
@@ -134,7 +135,10 @@ func TestNamedSharedRepository(t *testing.T) {
 			api := NewLiveREST(dir).(liveREST)
 			api.base = srv.URL
 			trust := Trust{Actor: "42", Authors: []string{"me@example.org"}, Shared: strings.Fields(tt.shared)}
-			if err := api.authorize(context.Background(), trust, "acme/app", []int64{7}); (err == nil) != tt.allowed {
+			err := api.authorize(context.Background(), trust, "acme/app", []int64{7})
+			// A refusal is a decision, never missing evidence.
+			var denial *trustDenial
+			if (err == nil) != tt.allowed || err != nil && !errors.As(err, &denial) {
 				t.Fatalf("unexpected decision: %v", err)
 			}
 		})
