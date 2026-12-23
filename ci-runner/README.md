@@ -50,7 +50,8 @@ an API timeout pauses all sets of that repository. Other repositories can use th
 on the next pass. Only eligible jobs count toward demand in the gate reserve statistics.
 `ci status` shows explicit workflow or repository denials. The merge queue stops and
 cancels its own rejected gate; transient API errors remain retryable. Inspect `ci runner logs`
-for details. Only install on exclusively controlled repositories: email is
+for details. Install on repositories you control alone, or name who else has access
+(`CI_SHARED_REPOS`, below): email is
 metadata, not a signature, and trusted workflows control what code they check out. Local
 Box snapshots check author email at submission; the operator must trust the snapshot.
 
@@ -72,6 +73,14 @@ the listener journal for missing evidence or a failed request.
 private repository with forking disabled. Onboarding and each registration verify all five
 permission flags and the read role. The reader can never trigger a Box job.
 
+`CI_SHARED_REPOS='owner/repo:id,id owner/other:id'` admits private repositories, forking disabled,
+where the named accounts may hold any role, admin included. Any other account blocks the
+repository. They never become trusted: admission still denies a run one of them started or reran,
+or whose head commit they authored, and the job-start hook checks again who started it and who
+opened its pull request. Send those runs to hosted runners in the workflow, or they are denied. The
+owner's later runs include whatever was merged, workflow files too: name only people whose merged
+code you would run yourself.
+
 `CI_ADAPTIVE=1` reduces admission to half or a quarter at Linux memory PSI 15/30 or CPU
 PSI 45/75 (maximum of 10 and 60 second averages). Recovery restores configured limits.
 `ci runner history` lists the last 200 observed job completions from listener state. Hosted
@@ -82,7 +91,7 @@ are conditional GitHub reads returning 304 since listener start.
 
 Point `CI_RUNNER_HOST` at the deployment directory (default `~/.config/ci/runner`).
 Use `ci runner status`, `doctor`, `logs`, `drain`, `resume`, `upgrade` and `rollback`.
-`ci repo add owner/repo --dry` checks App access, exclusive ownership, active workflows and
+`ci repo add owner/repo --dry` checks App access, who else has access, active workflows and
 runner visibility. Without `--dry` it edits only the host config. Review workflow labels,
 App administration write access and mirror SSH access before committing and upgrading.
 
