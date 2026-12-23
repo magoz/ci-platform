@@ -47,9 +47,9 @@ grep -qx 'APP_ID=[0-9][0-9]*' "$CONF" && grep -qx 'INSTALLATION_ID=[0-9][0-9]*' 
   die "$CONF needs APP_ID=<number> and INSTALLATION_ID=<number>"
 for tool in curl jq openssl; do command -v "$tool" >/dev/null || die "$tool is missing"; done
 
-install -D -o root -g root -m 0755 "$HERE/bin/ci-runner-app-token" /usr/local/libexec/ci-runner-app-token
-# The script above is every account's, so their services move with it: one left on an older unit would
-# fail at its next renewal, and its repositories' CI would stop an hour later.
+# The token script is every account's, so their services move with it: one left on an older unit would
+# fail at its next renewal, and its repositories' CI would stop an hour later. The units go first: an
+# older script ignores what they add, a newer one may need it.
 rendered=$(mktemp)
 trap 'rm -f -- "$rendered"' EXIT
 for template in ci-runner-app-token ci-runner-app-token@; do
@@ -60,13 +60,23 @@ for template in ci-runner-app-token ci-runner-app-token@; do
   install -o root -g root -m 0644 "$HERE/system/$template.timer" /etc/systemd/system/
 done
 systemctl daemon-reload
-systemctl start "$UNIT.service" || die "the first token failed: journalctl -u $UNIT.service"
-systemctl enable --now "$UNIT.timer"
-others=$(systemctl list-units --all --plain --no-legend --state=active 'ci-runner-app-token*.timer' | awk '{print $1}')
-for timer in $others; do
-  service=${timer%.timer}.service
-  [[ $service == "$UNIT.service" ]] || systemctl start "$service" ||
-    die "$UNIT works, but renewing another account's token failed: journalctl -u $service"
-done
+install -D -o root -g root -m 0755 "$HERE/bin/ci-runner-app-token" /usr/local/libexec/ci-runner-app-token
+
+# renewed UNIT: mints UNIT's token now. A unit whose condition fails starts without error and mints
+# nothing, so its new hour is what counts.
+renewed() {
+  local dir=/run/ci-runner-app expires
+  [[ $1 != *@* ]] || dir+=/owners/${1#*@}
+  systemctl start "$1.service" && expires=$(cat "$dir/expires") && ((expires - $(date +%s) > 3000))
+}
+# Every account, whatever fails: each one left out would stop its repositories' CI.
+failed=()
+if renewed "$UNIT"; then systemctl enable --now "$UNIT.timer"; else failed+=("$UNIT"); fi
+timers=$(systemctl list-units --all --plain --no-legend --state=active 'ci-runner-app-token*.timer')
+while read -r timer _; do
+  unit=${timer%.timer}
+  [[ -z $unit || $unit == "$UNIT" ]] || renewed "$unit" || failed+=("$unit")
+done <<<"$timers"
+((${#failed[@]} == 0)) || die "no new token from: ${failed[*]} (journalctl -u <name>)"
 stat -c "token: %U %a (expect $owner 400)" "$OUT/token"
 printf 'expires: %s UTC\n' "$(date -u -d "@$(cat "$OUT/expires")" '+%F %T')"

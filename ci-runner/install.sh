@@ -215,11 +215,14 @@ case $MODE in
       [[ -z $problem ]] && ok "mirror of $repo fetched in the last 10 minutes" ||
         bad "mirror of $repo: $problem"
     done
-    for owner in $(live_repos | cut -d/ -f1 | tr '[:upper:]' '[:lower:]' | sort -u); do
+    for owner in $(live_listener_repos | cut -d/ -f1 | tr '[:upper:]' '[:lower:]' | sort -u); do
       tokens=${CI_APP_TOKEN_DIR:-/run/ci-runner-app}
       unit=ci-runner-app-token
       if [[ $owner != "${CI_PERSONAL_LOGIN,,}" ]]; then tokens+=/owners/$owner unit+=@$owner; fi
       problem=$(app_token_problem "$tokens" "$(date +%s)")
+      if [[ -z $problem ]] && systemctl is-failed --quiet "$unit.service"; then
+        problem='its last renewal failed'
+      fi
       [[ -z $problem ]] && ok "the App token of $owner is being renewed" ||
         bad "the App token of $owner: $problem (journalctl -u $unit)"
       [[ $unit == *@* ]] || continue
