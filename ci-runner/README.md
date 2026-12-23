@@ -19,7 +19,8 @@ The deployment must assemble this directory with four host files before running 
 
 Use the host wrappers for `install.sh`, `setup-root.sh` and `setup-app-token.sh`. The last two
 require root. App private keys stay on the host. Adding credentials never registers repositories.
-Shared-write repositories keep hosted CI; private jobs require explicit local submission.
+Shared-write repositories keep hosted CI unless `CI_SHARED_REPOS` names everyone in them; private
+jobs require explicit local submission.
 
 ## Host policy
 
@@ -75,11 +76,17 @@ permission flags and the read role. The reader can never trigger a Box job.
 
 `CI_SHARED_REPOS='owner/repo:id,id owner/other:id'` admits private repositories, forking disabled,
 where the named accounts may hold any role, admin included. Any other account blocks the
-repository. They never become trusted: admission still denies a run one of them started or reran,
-or whose head commit they authored, and the job-start hook checks again who started it and who
-opened its pull request. Send those runs to hosted runners in the workflow, or they are denied. The
-owner's later runs include whatever was merged, workflow files too: name only people whose merged
-code you would run yourself.
+repository. They never become trusted: a run one of them started or reran, or whose pull request
+they opened, is refused, and so are schedules and merge queue gates there, which name the owner
+whoever wrote what they run. Send those runs to hosted runners in the workflow, or they are denied.
+
+It decides whose **runs** start here, not whose code they contain. The owner's runs include what
+others merged or pushed to a branch the owner then runs, workflow files too. The head commit's
+author is checked by email, which anyone who can push can forge. Name only people whose merged code
+you would run yourself, and use hosted runners where that is not enough.
+
+The job-start hook ends the runner when it refuses a job: a failed hook alone would leave the steps
+that say `if: always()` running.
 
 `CI_ADAPTIVE=1` reduces admission to half or a quarter at Linux memory PSI 15/30 or CPU
 PSI 45/75 (maximum of 10 and 60 second averages). Recovery restores configured limits.

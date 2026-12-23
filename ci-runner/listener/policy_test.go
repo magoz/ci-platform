@@ -114,6 +114,9 @@ func TestNamedSharedRepository(t *testing.T) {
 		{"a named member's run", "acme/app:11,12", `"actor":{"id":42},"triggering_actor":{"id":42}`,
 			`"actor":{"id":11},"triggering_actor":{"id":11}`, false},
 		{"a named member's rerun", "acme/app:11,12", `"triggering_actor":{"id":42}`, `"triggering_actor":{"id":11}`, false},
+		{"a schedule in the owner's name", "acme/app:11,12", `"event":"push"`, `"event":"schedule","head_branch":"trunk"`, false},
+		{"a merge queue gate", "acme/app:11,12", `"event":"push"`, `"event":"workflow_dispatch","head_branch":"gate/pr-5"`, false},
+		{"the owner's manual run", "acme/app:11,12", `"event":"push"`, `"event":"workflow_dispatch","head_branch":"topic"`, true},
 		{"a named member's commit", "acme/app:11,12", "me@example.org", "them@example.org", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -132,6 +135,38 @@ func TestNamedSharedRepository(t *testing.T) {
 			api.base = srv.URL
 			trust := Trust{Actor: "42", Authors: []string{"me@example.org"}, Shared: strings.Fields(tt.shared)}
 			if err := api.authorize(context.Background(), trust, "acme/app", []int64{7}); (err == nil) != tt.allowed {
+				t.Fatalf("unexpected decision: %v", err)
+			}
+		})
+	}
+}
+
+func TestSharedRepositoryListIsWhole(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "token"), "ghs_test")
+	write(t, filepath.Join(dir, "expires"), fmt.Sprint(time.Now().Add(time.Hour).Unix()))
+	full := `{"id":42}` + strings.Repeat(`,{"id":11}`, 99)
+	for _, tt := range []struct {
+		name, users, forking string
+		allowed              bool
+	}{
+		{"everyone else gone", `{"id":42}`, "false", true},
+		{"everyone else gone, forks allowed", `{"id":42}`, "true", false},
+		{"a full page of collaborators", full, "false", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/collaborators") {
+					fmt.Fprintf(w, "[%s]", tt.users)
+					return
+				}
+				fmt.Fprintf(w, `{"private":true,"full_name":"acme/app","allow_forking":%s}`, tt.forking)
+			}))
+			defer srv.Close()
+			api := NewLiveREST(dir).(liveREST)
+			api.base = srv.URL
+			err := api.exclusive(context.Background(), Trust{Actor: "42", Shared: []string{"acme/app:11"}}, "acme/app")
+			if (err == nil) != tt.allowed {
 				t.Fatalf("unexpected decision: %v", err)
 			}
 		})

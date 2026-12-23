@@ -368,6 +368,26 @@ printf 'ok: ci-runner-mirror clones, fetches fresh mirrors only, fails on a fail
   if GITHUB_EVENT_PATH=$T/wrong-repo "$T/hook/bin/ci-trust.sh"; then fail 'wrong cron repo'; fi
   jq 'del(.repository.default_branch)' "$T/event" >"$T/no-default"
   if GITHUB_EVENT_PATH=$T/no-default "$T/hook/bin/ci-trust.sh"; then fail 'missing default'; fi
+  echo "CI_SHARED_REPOS='owner/other:7 owner/app:7'" >>"$T/hook/config.env"
+  if "$T/hook/bin/ci-trust.sh"; then fail 'schedule of a shared repository'; fi
+  jq 'del(.schedule) | .sender.id=42' "$T/event" >"$T/dispatch"
+  export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_EVENT_PATH=$T/dispatch
+  "$T/hook/bin/ci-trust.sh"
+  if GITHUB_REF=refs/heads/gate/pr-5 "$T/hook/bin/ci-trust.sh"; then fail 'gate of a shared repository'; fi
+  # A stand-in for the runner: whatever the hook answers, it goes on, as with an `if: always()` step.
+  # Run by bash directly, not through env, so its process has the runner's name.
+  cp "$DIR/bin/ci-trust-hook.sh" "$T/hook/bin/"
+  printf '#!/usr/bin/bash\n"%s" || true\necho ran >>"%s"\n' "$T/hook/bin/ci-trust-hook.sh" "$T/later" >"$T/hook/Runner.Worker"
+  chmod +x "$T/hook/Runner.Worker"
+  "$T/hook/Runner.Worker" >/dev/null
+  [[ $(cat "$T/later") == ran ]] || fail 'an allowed job goes on'
+  # Not `timeout`: it would hide a refused runner that waits instead of ending.
+  GITHUB_RUN_ID=3 "$T/hook/Runner.Worker" >/dev/null 2>&1 &
+  refused=$!
+  for _ in $(seq 50); do kill -0 "$refused" 2>/dev/null || break; sleep 0.1; done
+  ! kill -0 "$refused" 2>/dev/null || fail 'a refusal ends the runner'
+  wait "$refused" 2>/dev/null && fail 'a refused runner was killed, not finished'
+  [[ $(cat "$T/later") == ran ]] || fail 'a refused job runs no later step'
 )
 
 # The listener's own tests (Go: the ledger, the allocator, the spool, the service over a fake

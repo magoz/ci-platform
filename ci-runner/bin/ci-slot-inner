@@ -403,7 +403,7 @@ if ((private)); then
 else
   log "runner up for $repo, waiting for its job"
   job=(env CI_ALLOWED_RUNS="${allowed_runs:?missing authorized runs}"
-    ACTIONS_RUNNER_HOOK_JOB_STARTED="$CI_RUNNER_DIR/bin/ci-trust.sh" ./run.sh --jitconfig "$jitconfig")
+    ACTIONS_RUNNER_HOOK_JOB_STARTED="$CI_RUNNER_DIR/bin/ci-trust-hook.sh" ./run.sh --jitconfig "$jitconfig")
 fi
 set +e
 (
