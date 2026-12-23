@@ -71,11 +71,15 @@ response=$(
 
 token=$(jq -r '.token // empty' <<<"$response")
 expires_at=$(jq -r '.expires_at // empty' <<<"$response")
+members=$(jq -r '.permissions.members // empty' <<<"$response")
 unset response
 [[ $token =~ ^ghs_[A-Za-z0-9_.-]+$ ]] || die 'unexpected answer: no installation token'
 expires=$(date -d "$expires_at" +%s 2>/dev/null) || die "unexpected expiry: $expires_at"
 
 # Written whole, then renamed into place: the listener never reads half a token.
+# `members` beside the token says this token sees an organization's private members. It never stands
+# beside a token that does not: gone before that one is written, back after one that does.
+[[ -n $members ]] || rm -f "$OUT/members"
 tmp=$(mktemp "$OUT/.token.XXXXXX")
 printf '%s\n' "$token" >"$tmp"
 unset token
@@ -85,5 +89,6 @@ mv -f "$tmp" "$OUT/token"
 printf '%s\n' "$expires" >"$OUT/expires.tmp"
 chmod 0444 "$OUT/expires.tmp"
 mv -f "$OUT/expires.tmp" "$OUT/expires"
+if [[ -n $members ]]; then install -m 0444 /dev/null "$OUT/members"; fi
 printf 'ci-runner-app-token: installation token renewed (App %s, installation %s), valid until %s\n' \
   "$app" "$installation" "$(date -u -d "@$expires" +%H:%MZ)"

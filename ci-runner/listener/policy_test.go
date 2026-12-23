@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -174,6 +175,37 @@ func TestSharedRepositoryListIsWhole(t *testing.T) {
 				t.Fatalf("unexpected decision: %v", err)
 			}
 		})
+	}
+}
+
+func TestSharedOrganizationNeedsItsMembers(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "owners", "example-org")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "token"), "ghs_test")
+	write(t, filepath.Join(dir, "expires"), fmt.Sprint(time.Now().Add(time.Hour).Unix()))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/collaborators") {
+			fmt.Fprint(w, `[{"id":42},{"id":11}]`)
+			return
+		}
+		fmt.Fprint(w, `{"private":true,"full_name":"example-org/app","allow_forking":false}`)
+	}))
+	defer srv.Close()
+	api := NewLiveREST(root).(liveREST)
+	api.base = srv.URL
+	check := func() error {
+		return api.exclusive(context.Background(), Trust{Actor: "42", Shared: []string{"example-org/app:11"}}, "example-org/app")
+	}
+	var denial *trustDenial
+	if err := check(); !errors.As(err, &denial) {
+		t.Fatalf("a list that may leave members out was taken as whole: %v", err)
+	}
+	write(t, filepath.Join(dir, "members"), "")
+	if err := check(); err != nil {
+		t.Fatal(err)
 	}
 }
 
