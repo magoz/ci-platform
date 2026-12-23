@@ -82,12 +82,16 @@ whoever wrote what they run. Send those runs to hosted runners in the workflow, 
 
 It decides whose **runs** start here, not whose code they contain. The owner's runs include what
 others merged or pushed to a branch the owner then runs, workflow files too. The head commit's
-author is checked by email, which anyone who can push can forge. A repository admin can also read
-its Actions secrets, so an owner's token stored there lets them start runs as the owner. Name only
-people whose merged code you would run yourself, and use hosted runners where that is not enough.
+author is checked by email, which anyone who can push can forge. A repository admin can use its
+Actions secrets in a workflow, so an owner's token stored there lets them start runs as the owner.
+Name only people whose merged code you would run yourself, and use hosted runners where that is
+not enough.
 
-The job-start hook ends the runner when it refuses a job: a failed hook alone would leave the steps
-that say `if: always()` running.
+The job-start hook ends the runner when it refuses a job: a failed hook alone would leave the
+steps that say `if: always()` running. It is the second check: the listener starts no runner while
+a refused run waits, but GitHub, not the listener, picks the job a started runner takes. A job
+with GitHub's debugger attached accepts commands before the hook, so someone who aims for that
+moment could still run code. This keeps colleagues' ordinary runs away, not a determined insider.
 
 `CI_ADAPTIVE=1` reduces admission to half or a quarter at Linux memory PSI 15/30 or CPU
 PSI 45/75 (maximum of 10 and 60 second averages). Recovery restores configured limits.

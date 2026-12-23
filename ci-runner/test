@@ -368,7 +368,7 @@ printf 'ok: ci-runner-mirror clones, fetches fresh mirrors only, fails on a fail
   if GITHUB_EVENT_PATH=$T/wrong-repo "$T/hook/bin/ci-trust.sh"; then fail 'wrong cron repo'; fi
   jq 'del(.repository.default_branch)' "$T/event" >"$T/no-default"
   if GITHUB_EVENT_PATH=$T/no-default "$T/hook/bin/ci-trust.sh"; then fail 'missing default'; fi
-  echo "CI_SHARED_REPOS=$'owner/other:7\towner/app:7'" >>"$T/hook/config.env"
+  printf "CI_SHARED_REPOS='owner/other:7\towner/app:7'\n" >>"$T/hook/config.env"
   if "$T/hook/bin/ci-trust.sh"; then fail 'schedule of a shared repository'; fi
   jq 'del(.schedule) | .sender.id=42' "$T/event" >"$T/dispatch"
   export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_EVENT_PATH=$T/dispatch
@@ -388,6 +388,17 @@ printf 'ok: ci-runner-mirror clones, fetches fresh mirrors only, fails on a fail
   ! kill -0 "$refused" 2>/dev/null || fail 'a refusal ends the runner'
   wait "$refused" 2>/dev/null && fail 'a refused runner was killed, not finished'
   [[ $(cat "$T/later") == ran ]] || fail 'a refused job runs no later step'
+  # A runner it cannot end: the hook holds the job rather than return to it.
+  (
+    kill() { return 1; }
+    export -f kill
+    exec env GITHUB_RUN_ID=3 "$T/hook/Runner.Worker" >/dev/null 2>&1
+  ) &
+  held=$!
+  for _ in $(seq 50); do [[ $(ps -o comm= --ppid "$held") != sleep ]] || break; sleep 0.1; done
+  hook=$(pgrep -P "$held" -x sleep) || fail 'an unkilled runner is held'
+  [[ $(cat "$T/later") == ran ]] || fail 'a held job runs no later step'
+  kill -KILL "$held" "$hook"
 )
 
 # The listener's own tests (Go: the ledger, the allocator, the spool, the service over a fake
