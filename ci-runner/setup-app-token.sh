@@ -71,7 +71,7 @@ renewed() {
 }
 # Every account, whatever fails: each one left out would stop its repositories' CI.
 failed=()
-if renewed "$UNIT"; then systemctl enable --now "$UNIT.timer"; else failed+=("$UNIT"); fi
+{ renewed "$UNIT" && systemctl enable --now "$UNIT.timer"; } || failed+=("$UNIT")
 timers=$(systemctl list-units --all --plain --no-legend --state=active 'ci-runner-app-token*.timer')
 while read -r timer _; do
   unit=${timer%.timer}
