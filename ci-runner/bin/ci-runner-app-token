@@ -89,6 +89,6 @@ mv -f "$tmp" "$OUT/token"
 printf '%s\n' "$expires" >"$OUT/expires.tmp"
 chmod 0444 "$OUT/expires.tmp"
 mv -f "$OUT/expires.tmp" "$OUT/expires"
-if [[ -n $members ]]; then install -m 0444 /dev/null "$OUT/members"; fi
+[[ -z $members || -e $OUT/members ]] || install -m 0444 /dev/null "$OUT/members"
 printf 'ci-runner-app-token: installation token renewed (App %s, installation %s), valid until %s\n' \
   "$app" "$installation" "$(date -u -d "@$expires" +%H:%MZ)"

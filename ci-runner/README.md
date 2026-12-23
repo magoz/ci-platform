@@ -84,7 +84,7 @@ where the named accounts may hold any role, admin included. Any other account bl
 repository. They never become trusted: a run one of them started or reran, or whose pull request
 they opened, is refused, and so are schedules and merge queue gates there, which name the owner
 whoever wrote what they run. Send those runs to hosted runners in the workflow, or they are
-denied. An organization's App needs Members read-only, or the repository is refused (below).
+denied. An organization's App needs Members read-only, or the repository is refused (above).
 
 It decides whose **runs** start here, not whose code they contain. The owner's runs include what
 others merged or pushed to a branch the owner then runs, workflow files too. The head commit's
